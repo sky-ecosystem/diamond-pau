@@ -313,11 +313,15 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         onlyRole(ALLOCATOR_ROLE)
         returns (uint256 amountOut)
     {
-        PoolParams storage poolParams = _getFacetStorage().poolParams[pool];
+        FacetStorage storage $          = _getFacetStorage();
+        PoolParams   storage poolParams = $.poolParams[pool];
+
+        uint256 maxSlippage = $.maxSlippages[pool];
 
         require(tickDelta <= poolParams.swapMaxTickDelta, "UniswapV3Facet/invalid-max-tick-delta");
         require(poolParams.twapSecondsAgo != 0,           "UniswapV3Facet/zero-twap-seconds");
         require(minAmountOut > 0,                         "UniswapV3Facet/min-amount-not-set");
+        require(maxSlippage != 0,                         "UniswapV3Facet/max-slippage-not-set");
 
         _approve(tokenIn, router, amountIn);
 
@@ -336,6 +340,14 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         require(amountOut >= minAmountOut, "UniswapV3Facet/min-amount-out-not-met");
 
         uint256 amountSpent = startingBalance - IERC20Like(tokenIn).balanceOf(proxy);
+
+        _validateSwapAmountOut({
+            pool        : pool,
+            tokenIn     : tokenIn,
+            amountSpent : amountSpent,
+            amountOut   : amountOut,
+            maxSlippage : maxSlippage
+        });
 
         // Clear approvals of dust.
         _approve(tokenIn, router, 0);
@@ -635,6 +647,28 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         sqrtPriceLimitX96 = TickMath.getSqrtRatioAtTick(limitTick);
 
         fee = IUniswapV3PoolLike(pool).fee();
+    }
+
+    function _validateSwapAmountOut(
+        address pool,
+        address tokenIn,
+        uint256 amountSpent,
+        uint256 amountOut,
+        uint256 maxSlippage
+    )
+        internal
+        view
+    {
+        address token0   = IUniswapV3PoolLike(pool).token0();
+        address tokenOut = tokenIn == token0 ? IUniswapV3PoolLike(pool).token1() : token0;
+
+        uint256 minAmountOutThreshold = FullMath.mulDiv(
+            amountSpent * 10 ** IERC20Like(tokenOut).decimals(),
+            maxSlippage,
+            10 ** IERC20Like(tokenIn).decimals() * 1e18
+        );
+
+        require(amountOut >= minAmountOutThreshold, "UniswapV3Facet/min-amount-out-too-low");
     }
 
     function _max(int24 a, int24 b) internal pure returns (int24) {

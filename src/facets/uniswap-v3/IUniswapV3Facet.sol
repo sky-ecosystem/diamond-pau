@@ -163,7 +163,9 @@ interface IUniswapV3Facet is IFacet {
         returns (TokenAmounts memory amounts);
 
     /**
-     * @notice Sets the max slippage for a Uniswap V3 pool.
+     * @notice Sets the max slippage for a Uniswap V3 pool. Also bounds swap output against a 1:1
+     *        exchange rate between the pool tokens (adjusted for decimals), so it is intended for
+     *        pools of like-valued assets. Swaps revert while it is not set.
      * @param  pool        Address of the Uniswap V3 pool.
      * @param  maxSlippage Max slippage in 1e18 precision (1e18 = no slippage).
      */
@@ -200,7 +202,9 @@ interface IUniswapV3Facet is IFacet {
     function setTWAPSecondsAgo(address pool, uint32 twapSecondsAgo) external;
 
     /**
-     * @notice Swaps tokens via the Uniswap V3 SwapRouter (exact input single).
+     * @notice Swaps tokens via the Uniswap V3 SwapRouter (exact input single). Reverts if the
+     *        output is below the amount of input tokens spent, converted 1:1 to the output token
+     *        decimals and scaled by the pool's max slippage.
      * @param  pool         Address of the Uniswap V3 pool.
      * @param  tokenIn      Address of the input token.
      * @param  amountIn     Amount of input tokens to swap.

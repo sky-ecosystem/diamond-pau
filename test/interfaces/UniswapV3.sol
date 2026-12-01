@@ -24,6 +24,8 @@ interface IUniswapV3PoolLike {
 
     function initialize(uint160 sqrtPriceX96) external;
 
+    function increaseObservationCardinalityNext(uint16 observationCardinalityNext) external;
+
     function token0() external view returns (address);
 
     function token1() external view returns (address);
