@@ -11,6 +11,23 @@ import { IFacet } from "../IFacet.sol";
 interface IUniswapV4Facet is IFacet {
 
     /**********************************************************************************************/
+    /*** Enums                                                                                  ***/
+    /**********************************************************************************************/
+
+    /**
+     * @dev   How a token is valued in USD terms.
+     * @param NONE   Token is not configured, and can not be used to mint, increase or swap.
+     * @param PEGGED USD-pegged token, where one whole token is valued at 1 USD.
+     * @param VAULT  ERC4626 vault with a USD-pegged underlying asset, where one whole share is
+     *               valued at its exchange rate (`convertToAssets`), with the asset valued at par.
+     */
+    enum TokenKind {
+        NONE,
+        PEGGED,
+        VAULT
+    }
+
+    /**********************************************************************************************/
     /*** Structs                                                                                ***/
     /**********************************************************************************************/
 
@@ -18,6 +35,14 @@ interface IUniswapV4Facet is IFacet {
         int24  tickLowerMin;
         int24  tickUpperMax;
         uint24 maxTickSpacing;
+    }
+
+    struct TokenConfig {
+        TokenKind kind;
+        address   asset;             // Underlying asset of a vault, recorded at configuration
+        uint40    refTimestamp;      // Timestamp at which `refUsdPrice` was recorded
+        uint128   refUsdPrice;       // Reference USD price of one whole share (1e18 precision)
+        uint128   maxGrowthPerYear;  // Max relative growth of the USD price per year (1e18 = 100%)
     }
 
     /**********************************************************************************************/
@@ -102,8 +127,8 @@ interface IUniswapV4Facet is IFacet {
     /**
      * @notice Emitted when tick limits for a pool are updated.
      * @param  poolId         Uniswap V4 pool identifier.
-     * @param  tickLowerMin   Minimum allowed lower tick for positions.
-     * @param  tickUpperMax   Maximum allowed upper tick for positions.
+     * @param  tickLowerMin   Minimum allowed lower underlying tick for positions.
+     * @param  tickUpperMax   Maximum allowed upper underlying tick for positions.
      * @param  maxTickSpacing Maximum allowed tick spacing between lower and upper.
      */
     event UniswapV4TickLimitsSet(
@@ -112,6 +137,32 @@ interface IUniswapV4Facet is IFacet {
         int24           tickUpperMax,
         uint24          maxTickSpacing
     );
+
+    /**
+     * @notice Emitted when the configuration of a token is set.
+     * @param  token            Address of the token.
+     * @param  kind             How the token is valued in USD terms.
+     * @param  asset            Underlying asset of the vault (zero address for non-vault tokens).
+     * @param  refUsdPrice      Reference USD price of one whole share, recorded from the vault at
+     *                          the time of the configuration (1e18 precision, zero for non-vault
+     *                          tokens).
+     * @param  maxGrowthPerYear Maximum relative growth of the USD price per year (1e18 = 100%).
+     */
+    event UniswapV4TokenConfigSet(
+        address   indexed token,
+        TokenKind         kind,
+        address           asset,
+        uint256           refUsdPrice,
+        uint256           maxGrowthPerYear
+    );
+
+    /**
+     * @notice Emitted when the reference USD price of a vault token is moved up to its current
+     *         USD price, while minting, increasing or swapping.
+     * @param  token       Address of the ERC4626 vault (share token).
+     * @param  refUsdPrice New reference USD price of one whole share (1e18 precision).
+     */
+    event UniswapV4RefUsdPriceUpdated(address indexed token, uint256 refUsdPrice);
 
     /**********************************************************************************************/
     /*** Interactive Functions                                                                  ***/
@@ -179,9 +230,19 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Sets the tick limits for liquidity positions on a pool.
+     * @dev    `tickLowerMin` and `tickUpperMax` are "underlying ticks", i.e. ticks of the
+     *         equivalent pool between the underlying assets of the tokens (e.g. USDS/USDT for a
+     *         sUSDS/sUSDT pool). The ticks of a position are converted into underlying ticks using
+     *         the current exchange rates of ERC4626 tokens, so that the limits do not need to be
+     *         updated as yield accrues. For pools of non-vault tokens, underlying ticks are raw
+     *         pool ticks.
+     *         Pass all zeros to clear the limits, which disables minting and increasing positions.
+     *         NOTE: The exchange rate of a vault token is accepted anywhere within its allowed USD
+     *         price range (see `setTokenConfig`), so the limits should be sized with the width of
+     *         that range in mind.
      * @param  poolId         Uniswap V4 pool identifier.
-     * @param  tickLowerMin   Minimum allowed lower tick.
-     * @param  tickUpperMax   Maximum allowed upper tick.
+     * @param  tickLowerMin   Minimum allowed lower underlying tick.
+     * @param  tickUpperMax   Maximum allowed upper underlying tick.
      * @param  maxTickSpacing Maximum allowed tick spacing between bounds.
      */
     function setTickLimits(
@@ -191,6 +252,34 @@ interface IUniswapV4Facet is IFacet {
         uint24  maxTickSpacing
     )
         external;
+
+    /**
+     * @notice Sets how a token is valued in USD terms, used by all pools and swaps.
+     * @dev    Every token of a pool must be configured for minting, increasing and swapping, so
+     *         that no token is ever implicitly valued at par:
+     *         - `PEGGED` tokens are USD-pegged, with one whole token valued at 1 USD.
+     *         - `VAULT` tokens are ERC4626 vaults with a USD-pegged underlying asset. The USD
+     *           price of one whole share is its exchange rate (`convertToAssets`), with the asset
+     *           valued at par, normalized to 1e18 precision.
+     *         - `NONE` clears the configuration, which disables minting, increasing and swapping
+     *           with the token.
+     *         For vaults, the current USD price is recorded as the reference USD price. From then
+     *         on, the USD price is required to be within:
+     *
+     *           [refUsdPrice, refUsdPrice * (1 + maxGrowthPerYear * elapsed / 365 days)]
+     *
+     *         where `elapsed` is the time since the reference was recorded. The reference only
+     *         moves up, to the current USD price, every time the vault token is used to mint,
+     *         increase or swap, so the cumulative growth is always bounded by `maxGrowthPerYear`,
+     *         and the width of the range by the time since the token was last used. A USD price
+     *         below the reference is never accepted, and requires the token to be reconfigured.
+     *         Only vaults with a non-decreasing exchange rate are supported.
+     * @param  token            Address of the token.
+     * @param  kind             How the token is valued in USD terms.
+     * @param  maxGrowthPerYear Maximum relative growth of the USD price of a vault share per year
+     *                          (1e18 = 100%). Must be zero for non-vault tokens.
+     */
+    function setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear) external;
 
     /**
      * @notice Swaps tokens via the Uniswap V4 Universal Router (exact input).
@@ -254,14 +343,46 @@ interface IUniswapV4Facet is IFacet {
     /**
      * @notice Returns the configured tick limits for a Uniswap V4 pool.
      * @param  poolId         Uniswap V4 pool identifier.
-     * @return tickLowerMin   Minimum allowed lower tick.
-     * @return tickUpperMax   Maximum allowed upper tick.
+     * @return tickLowerMin   Minimum allowed lower underlying tick.
+     * @return tickUpperMax   Maximum allowed upper underlying tick.
      * @return maxTickSpacing Maximum allowed tick spacing.
      */
     function getTickLimits(bytes32 poolId)
         external
         view
         returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+
+    /**
+     * @notice Returns the configuration of a token.
+     * @param  token            Address of the token.
+     * @return kind             How the token is valued in USD terms.
+     * @return asset            Underlying asset of the vault (zero address for non-vault tokens).
+     * @return refUsdPrice      Reference USD price of one whole share (1e18 precision).
+     * @return refTimestamp     Timestamp at which the reference USD price was recorded.
+     * @return maxGrowthPerYear Maximum relative growth of the USD price per year (1e18 = 100%).
+     */
+    function getTokenConfig(address token)
+        external
+        view
+        returns (
+            TokenKind kind,
+            address   asset,
+            uint256   refUsdPrice,
+            uint256   refTimestamp,
+            uint256   maxGrowthPerYear
+        );
+
+    /**
+     * @notice Returns the currently allowed USD price range of one whole vault share.
+     * @dev    Returns zeros for tokens that are not configured as vaults.
+     * @param  token       Address of the ERC4626 vault (share token).
+     * @return minUsdPrice Minimum allowed USD price of one whole share (1e18 precision).
+     * @return maxUsdPrice Maximum allowed USD price of one whole share (1e18 precision).
+     */
+    function getUsdPriceLimits(address token)
+        external
+        view
+        returns (uint256 minUsdPrice, uint256 maxUsdPrice);
 
     /**
      * @notice Returns the derived aggregate withdraw rate limit key for a pool.

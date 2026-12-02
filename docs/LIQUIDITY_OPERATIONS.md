@@ -109,12 +109,33 @@ Uniswap V4 operations use several rate limit keys per pool:
 
 Uniswap V4 operations use different slippage models depending on the operation:
 
-- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the caller-supplied `amountOutMin`, normalized to 18 decimals, is no less than the normalized `amountIn` scaled by `maxSlippage`. This relies on the 1:1 equal-value assumption between the pool's tokens.
+- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the USD value of the caller-supplied `amountOutMin` is no less than the USD value of `amountIn` scaled by `maxSlippage` (see [Token Valuation](#token-valuation)). This relies on the 1:1 equal-value assumption between the pool's tokens (or their underlying assets).
 - **`mintPosition`, `increasePosition`, `decreasePosition`:** Do not check `maxSlippage`. They rely on caller-supplied `amount0Max` / `amount1Max` (mint and increase) or `amount0Min` / `amount1Min` (decrease) as boundaries enforced by the position manager, together with the per-pool tick limits (`tickLowerMin`, `tickUpperMax`, `maxTickSpacing`) on `mintPosition` and `increasePosition`.
+
+### Token Valuation
+
+Every token of a pool must be configured via `setTokenConfig` before it can be used to mint, increase or swap, so that no token is ever implicitly valued at par:
+
+- **`PEGGED`:** USD-pegged token (e.g. USDC, USDT, USDS), where one whole token is valued at 1 USD.
+- **`VAULT`:** ERC4626 vault with a USD-pegged underlying asset (e.g. sUSDS, skyUSDT), where one whole share is valued at its exchange rate (`convertToAssets`), with the asset valued at par.
+- **`NONE`:** Not configured (default). Minting, increasing and swapping revert.
+
+USD values are used for the aggregate deposit and withdraw rate limits, the swap `maxSlippage` check and the tick limits, which are expressed in "underlying ticks" (ticks of the equivalent pool between the underlying assets), so that they do not need to be updated as vault yield accrues.
+
+For `VAULT` tokens, the current USD price is recorded as a reference when the token is configured, and the USD price is then required to be within:
+
+```
+[refUsdPrice, refUsdPrice * (1 + maxGrowthPerYear * elapsed / 365 days)]
+```
+
+where `elapsed` is the time since the reference was recorded. Every mint, increase or swap moves the reference up to the current USD price, so the allowed range stays narrow (bounded by the time since the token was last used), while the cumulative growth is bounded by `maxGrowthPerYear` no matter how often the reference is moved. The reference never moves down: a USD price below it (e.g. a vault loss) blocks minting, increasing and swapping until the token is reconfigured. The current range can be read with `getUsdPriceLimits`.
+
+Decreasing positions never requires a token config, so withdrawals are not blocked: tokens that are not configured are valued at par, and vault USD prices are clamped to the allowed range (or valued at the reference if `convertToAssets` reverts) for the aggregate withdraw rate limit.
 
 ### Requirements
 
-- Onboarded pools should be limited to those with 1:1 stablecoin pairs.
+- Onboarded pools should be limited to pairs of USD-pegged tokens and/or ERC4626 vaults over USD-pegged assets.
+- Every token of a pool must be configured via `setTokenConfig` for `mintPosition`, `increasePosition` and `swap`
 - Tick limits must be configured for `mintPosition` and `increasePosition`
 - `maxSlippage` must be configured per pool for `swap`
 - Only hookless pools can be onboarded. Rate limit decreases are calculated from token balance differences before and after pool interactions, and empty `hookData` is passed. Pool hooks (if present) could manipulate token balances during the call to bypass the rate limit decrease.

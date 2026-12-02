@@ -34,6 +34,19 @@ Certain protocols require initialization before PAU can safely interact with the
 
 **Requirement:** Uniswap V4 pools must be seeded with initial liquidity before use. Seeding must be done to an unrecoverable address (e.g, address(1)). This will prevent any unintended behaviours.
 
+### Uniswap V4 Token Configuration
+
+**Requirement:** Every token of an onboarded Uniswap V4 pool **MUST** be configured via `setTokenConfig` (see [Token Valuation](./LIQUIDITY_OPERATIONS.md#token-valuation)).
+
+| Aspect                     | Details                                                                                                                                                                                                                                                                                       |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Upgrades**               | Tokens of already onboarded pools must be configured in the same spell that upgrades the facet, otherwise minting, increasing and swapping revert                                                                                                                                             |
+| **`PEGGED` tokens**        | Only USD-pegged tokens. Yield-bearing tokens that do not expose their exchange rate via `convertToAssets` (e.g. bridged sUSDS on L2s) **MUST NOT** be configured as `PEGGED`; this is only detected for tokens that implement `convertToAssets`                                               |
+| **`VAULT` tokens**         | Only single-level ERC4626 vaults over a USD-pegged asset, with a non-decreasing exchange rate that can not be manipulated within a transaction (e.g. sUSDS, SparkVault V2)                                                                                                                    |
+| **`maxGrowthPerYear`**     | Should be set above the max expected yield of the vault (otherwise actions revert until the token is reconfigured), but as low as possible, as it bounds how far `convertToAssets` can deviate from the last observed rate                                                                     |
+| **Tick limits**            | The vault USD price is accepted anywhere within its allowed range, whose width grows with the time since the token was last used (e.g. ~0.03%, or ~3 ticks, after one day at 10% per year). Tick limits should be sized with that slack in mind, or the token should be used (or reconfigured) regularly |
+| **Exchange rate decrease** | A vault USD price below the reference blocks minting, increasing and swapping, and requires an investigation and the token to be reconfigured                                                                                                                                                 |
+
 ---
 
 ## Token Requirements

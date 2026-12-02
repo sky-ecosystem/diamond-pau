@@ -23,12 +23,34 @@ interface IControllerLike {
         uint24  maxTickSpacing
     ) external;
 
+    function setTokenConfig(
+        address                   token,
+        IUniswapV4Facet.TokenKind kind,
+        uint256                   maxGrowthPerYear
+    ) external;
+
     function getMaxSlippage(bytes32 poolId) external view returns (uint256);
 
     function getTickLimits(bytes32 poolId)
         external
         view
         returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+
+    function getTokenConfig(address token)
+        external
+        view
+        returns (
+            IUniswapV4Facet.TokenKind kind,
+            address                   asset,
+            uint256                   refUsdPrice,
+            uint256                   refTimestamp,
+            uint256                   maxGrowthPerYear
+        );
+
+    function getUsdPriceLimits(address token)
+        external
+        view
+        returns (uint256 minUsdPrice, uint256 maxUsdPrice);
 
     function getAggregateDepositRateLimitKey(bytes32 poolId) external pure returns (bytes32);
 
@@ -67,7 +89,7 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.label(facet, "UniswapV4Facet");
 
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](12);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](15);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IControllerLike.setMaxSlippage.selector,
@@ -127,6 +149,21 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         wires[11] = IEnumerableIntegrations.Wire(
             IControllerLike.router.selector,
             IUniswapV4Facet.router.selector
+        );
+
+        wires[12] = IEnumerableIntegrations.Wire(
+            IControllerLike.setTokenConfig.selector,
+            IUniswapV4Facet.setTokenConfig.selector
+        );
+
+        wires[13] = IEnumerableIntegrations.Wire(
+            IControllerLike.getTokenConfig.selector,
+            IUniswapV4Facet.getTokenConfig.selector
+        );
+
+        wires[14] = IEnumerableIntegrations.Wire(
+            IControllerLike.getUsdPriceLimits.selector,
+            IUniswapV4Facet.getUsdPriceLimits.selector
         );
 
         IEnumerableIntegrations.Config memory config = IEnumerableIntegrations.Config(facet, wires);
@@ -294,6 +331,9 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.prank(admin);
         controller.setTickLimits(_POOL_ID, 1, 2, 1);
+
+        vm.prank(admin);
+        controller.setTickLimits(_POOL_ID, 0, 0, 0);
     }
 
     function test_setTickLimits() external {
@@ -312,6 +352,307 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         assertEq(tickLowerMin,   -60);
         assertEq(tickUpperMax,   60);
         assertEq(maxTickSpacing, 20);
+    }
+
+    /**********************************************************************************************/
+    /*** setTokenConfig Tests                                                                   ***/
+    /**********************************************************************************************/
+
+    function test_setTokenConfig_reentrancy() external {
+        _setEntered(address(controller));
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        controller.setTokenConfig(address(0), IUniswapV4Facet.TokenKind.NONE, 0);
+    }
+
+    function test_setTokenConfig_notAdmin() external {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFacet.AccessControlUnauthorizedAccount.selector,
+                unauthorized,
+                DEFAULT_ADMIN_ROLE
+            )
+        );
+
+        vm.prank(unauthorized);
+        controller.setTokenConfig(address(0), IUniswapV4Facet.TokenKind.NONE, 0);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFacet.AccessControlUnauthorizedAccount.selector,
+                allocator,
+                DEFAULT_ADMIN_ROLE
+            )
+        );
+
+        vm.prank(allocator);
+        controller.setTokenConfig(address(0), IUniswapV4Facet.TokenKind.NONE, 0);
+    }
+
+    function test_setTokenConfig_zeroToken() external {
+        vm.expectRevert("UniswapV4Facet/zero-token");
+        vm.prank(admin);
+        controller.setTokenConfig(address(0), IUniswapV4Facet.TokenKind.PEGGED, 0);
+    }
+
+    function test_setTokenConfig_invalidMaxGrowth() external {
+        address token = _mockToken("token", 6);
+        address vault = _mockVault("vault", _mockToken("asset", 6), 1.05e6);
+
+        vm.expectRevert("UniswapV4Facet/invalid-max-growth");
+        vm.prank(admin);
+        controller.setTokenConfig(token, IUniswapV4Facet.TokenKind.PEGGED, 1); // Non-vault growth
+
+        vm.expectRevert("UniswapV4Facet/invalid-max-growth");
+        vm.prank(admin);
+        controller.setTokenConfig(token, IUniswapV4Facet.TokenKind.NONE, 1); // Non-vault growth
+
+        vm.expectRevert("UniswapV4Facet/invalid-max-growth");
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 1e18 + 1); // Above 100%
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 1e18); // 100% is allowed
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0); // Zero is allowed
+    }
+
+    function test_setTokenConfig_nestedVault() external {
+        address vault = _mockVault("vault", _mockVault("inner", _mockToken("asset", 6), 1.05e6), 1.05e18);
+
+        vm.expectRevert("UniswapV4Facet/nested-vault");
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+    }
+
+    function test_setTokenConfig_tokenIsVault() external {
+        address vault = _mockVault("vault", _mockToken("asset", 6), 1.05e6);
+
+        // A vault can never be valued at par.
+        vm.expectRevert("UniswapV4Facet/token-is-vault");
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.PEGGED, 0);
+
+        // Clearing the configuration of a vault is allowed.
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.NONE, 0);
+    }
+
+    function test_setTokenConfig_invalidUsdPrice() external {
+        address vault = _mockVault("vault", _mockToken("asset", 6), 0);
+
+        vm.expectRevert("UniswapV4Facet/invalid-usd-price");
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        // Shares with a USD price that does not fit in 128 bits.
+        vault = _mockVault("vault-max", _mockToken("asset", 6), uint256(type(uint128).max) + 1);
+
+        vm.expectRevert("UniswapV4Facet/invalid-usd-price");
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+    }
+
+    function test_setTokenConfig_pegged() external {
+        address token = _mockToken("token", 6);
+
+        vm.expectEmit(address(controller));
+        emit IUniswapV4Facet.UniswapV4TokenConfigSet(token, IUniswapV4Facet.TokenKind.PEGGED, address(0), 0, 0);
+
+        vm.record();
+
+        vm.prank(admin);
+        controller.setTokenConfig(token, IUniswapV4Facet.TokenKind.PEGGED, 0);
+
+        _assertReentrancyGuardWrittenToTwice(address(controller));
+
+        _assertTokenConfig(token, IUniswapV4Facet.TokenKind.PEGGED, address(0), 0, 0, 0);
+
+        ( uint256 minUsdPrice, uint256 maxUsdPrice ) = controller.getUsdPriceLimits(token);
+
+        assertEq(minUsdPrice, 0);
+        assertEq(maxUsdPrice, 0);
+    }
+
+    function test_setTokenConfig_vault() external {
+        address asset = _mockToken("asset", 6);
+        address vault = _mockVault("vault", asset, 1.05e6);
+
+        vm.warp(1_000_000);
+
+        vm.expectEmit(address(controller));
+        emit IUniswapV4Facet.UniswapV4TokenConfigSet(vault, IUniswapV4Facet.TokenKind.VAULT, asset, 1.05e18, 0.1e18);
+
+        vm.record();
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        _assertReentrancyGuardWrittenToTwice(address(controller));
+
+        _assertTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, asset, 1.05e18, 1_000_000, 0.1e18);
+    }
+
+    function test_setTokenConfig_none() external {
+        address asset = _mockToken("asset", 6);
+        address vault = _mockVault("vault", asset, 1.05e6);
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        vm.expectEmit(address(controller));
+        emit IUniswapV4Facet.UniswapV4TokenConfigSet(vault, IUniswapV4Facet.TokenKind.NONE, address(0), 0, 0);
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.NONE, 0);
+
+        _assertTokenConfig(vault, IUniswapV4Facet.TokenKind.NONE, address(0), 0, 0, 0);
+
+        ( uint256 minUsdPrice, uint256 maxUsdPrice ) = controller.getUsdPriceLimits(vault);
+
+        assertEq(minUsdPrice, 0);
+        assertEq(maxUsdPrice, 0);
+    }
+
+    function test_setTokenConfig_reconfigureRecordsCurrentUsdPrice() external {
+        address asset = _mockToken("asset", 6);
+        address vault = _mockVault("vault", asset, 1.05e6);
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        // The exchange rate drops, which is only accepted after reconfiguration.
+        vm.mockCall(vault, abi.encodeWithSignature("convertToAssets(uint256)"), abi.encode(uint256(1.04e6)));
+
+        skip(1 days);
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.2e18);
+
+        _assertTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, asset, 1.04e18, block.timestamp, 0.2e18);
+    }
+
+    /**********************************************************************************************/
+    /*** getUsdPriceLimits Tests                                                                ***/
+    /**********************************************************************************************/
+
+    function test_getUsdPriceLimits_notConfigured() external {
+        address vault = _mockVault("vault", _mockToken("asset", 6), 1.05e6);
+
+        ( uint256 minUsdPrice, uint256 maxUsdPrice ) = controller.getUsdPriceLimits(vault);
+
+        assertEq(minUsdPrice, 0);
+        assertEq(maxUsdPrice, 0);
+    }
+
+    function test_getUsdPriceLimits_growsLinearlyWithTime() external {
+        // 18 decimal shares over a 6 decimal asset.
+        address vault = _mockVault("vault", _mockToken("asset", 6), 1.05e6);
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        _assertUsdPriceLimits(vault, 1.05e18, 1.05e18);  // No growth allowed at the reference time
+
+        skip(365 days / 2);
+
+        _assertUsdPriceLimits(vault, 1.05e18, 1.1025e18);  // 5% growth after half a year
+
+        skip(365 days / 2);
+
+        _assertUsdPriceLimits(vault, 1.05e18, 1.155e18);  // 10% growth after a year
+
+        skip(365 days);
+
+        _assertUsdPriceLimits(vault, 1.05e18, 1.26e18);  // Linear, not compounded
+    }
+
+    function test_getUsdPriceLimits_zeroGrowth() external {
+        address vault = _mockVault("vault", _mockToken("asset", 6), 1.05e6);
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0);
+
+        skip(10 * 365 days);
+
+        _assertUsdPriceLimits(vault, 1.05e18, 1.05e18);
+    }
+
+    function test_getUsdPriceLimits_decimals() external {
+        // 6 decimal shares over an 18 decimal asset.
+        address vault = _mockVault("vault", _mockToken("asset", 18), 1.05e18);
+
+        vm.mockCall(vault, abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        skip(365 days);
+
+        _assertUsdPriceLimits(vault, 1.05e18, 1.155e18);
+    }
+
+    /**********************************************************************************************/
+    /*** Token config helper functions                                                          ***/
+    /**********************************************************************************************/
+
+    // Token with code that does not implement `convertToAssets` (i.e. calls succeed with no data).
+    function _mockToken(string memory name, uint8 decimals) internal returns (address token) {
+        token = makeAddr(string.concat(name, "-", vm.toString(decimals)));
+
+        vm.etch(token, hex"00");
+
+        vm.mockCall(token, abi.encodeWithSignature("decimals()"), abi.encode(decimals));
+    }
+
+    // Vault with 18 decimal shares, where one whole share is worth `assetsPerShare` of `asset`.
+    function _mockVault(string memory name, address asset, uint256 assetsPerShare)
+        internal
+        returns (address vault)
+    {
+        vault = makeAddr(name);
+
+        vm.etch(vault, hex"00");
+
+        vm.mockCall(vault, abi.encodeWithSignature("decimals()"),               abi.encode(uint8(18)));
+        vm.mockCall(vault, abi.encodeWithSignature("asset()"),                  abi.encode(asset));
+        vm.mockCall(vault, abi.encodeWithSignature("convertToAssets(uint256)"), abi.encode(assetsPerShare));
+    }
+
+    function _assertTokenConfig(
+        address                   token,
+        IUniswapV4Facet.TokenKind expectedKind,
+        address                   expectedAsset,
+        uint256                   expectedRefUsdPrice,
+        uint256                   expectedRefTimestamp,
+        uint256                   expectedMaxGrowthPerYear
+    )
+        internal
+        view
+    {
+        (
+            IUniswapV4Facet.TokenKind kind,
+            address                   asset,
+            uint256                   refUsdPrice,
+            uint256                   refTimestamp,
+            uint256                   maxGrowthPerYear
+        ) = controller.getTokenConfig(token);
+
+        assertEq(uint8(kind),      uint8(expectedKind));
+        assertEq(asset,            expectedAsset);
+        assertEq(refUsdPrice,      expectedRefUsdPrice);
+        assertEq(refTimestamp,     expectedRefTimestamp);
+        assertEq(maxGrowthPerYear, expectedMaxGrowthPerYear);
+    }
+
+    function _assertUsdPriceLimits(address token, uint256 expectedMin, uint256 expectedMax)
+        internal
+        view
+    {
+        ( uint256 minUsdPrice, uint256 maxUsdPrice ) = controller.getUsdPriceLimits(token);
+
+        assertEq(minUsdPrice, expectedMin);
+        assertEq(maxUsdPrice, expectedMax);
     }
 
     /**********************************************************************************************/

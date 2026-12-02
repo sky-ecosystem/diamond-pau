@@ -144,6 +144,15 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
     /*** Helper Functions                                                                       ***/
     /**********************************************************************************************/
 
+    function _setPeggedTokenConfigs(address token0, address token1) internal {
+        vm.startPrank(SPARK_PROXY);
+
+        mainnetController.uniswapV4_setTokenConfig(token0, IUniswapV4Facet.TokenKind.PEGGED, 0);
+        mainnetController.uniswapV4_setTokenConfig(token1, IUniswapV4Facet.TokenKind.PEGGED, 0);
+
+        vm.stopPrank();
+    }
+
     function _setupLiquidity(bytes32 poolId, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         returns (IncreasePositionResult memory minted)
@@ -698,7 +707,7 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         return amount * 1e18 / (10 ** IERC20Like(Currency.unwrap(currency)).decimals());
     }
 
-    function _getBlock() internal pure override returns (uint256) {
+    function _getBlock() internal pure virtual override returns (uint256) {
         return 23470490;  // September 29, 2025
     }
 
@@ -924,6 +933,8 @@ abstract contract UniswapV4_USDC_USDT_TestBase is UniswapV4_TestBase {
         _token1WithdrawLimitKey    = mainnetController.uniswapV4_getAssetWithdrawRateLimitKey(_POOL_ID, Ethereum.USDT);
         _token0SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDC);
         _token1SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDT);
+
+        _setPeggedTokenConfigs(Ethereum.USDC, Ethereum.USDT);
     }
 
 }
@@ -3122,6 +3133,8 @@ abstract contract UniswapV4_USDT_USDS_TestBase is UniswapV4_TestBase {
         _token1WithdrawLimitKey    = mainnetController.uniswapV4_getAssetWithdrawRateLimitKey(_POOL_ID, Ethereum.USDS);
         _token0SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDT);
         _token1SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDS);
+
+        _setPeggedTokenConfigs(Ethereum.USDT, Ethereum.USDS);
     }
 }
 

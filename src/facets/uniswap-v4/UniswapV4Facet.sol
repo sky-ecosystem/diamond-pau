@@ -5,6 +5,9 @@ import { Currency } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/type
 import { PoolId }   from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/types/PoolId.sol";
 import { PoolKey }  from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/types/PoolKey.sol";
 
+import { FullMath } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/FullMath.sol";
+import { TickMath } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/TickMath.sol";
+
 import { IV4Router } from "../../../lib/uniswap-v4-periphery/src/interfaces/IV4Router.sol";
 import { Actions }   from "../../../lib/uniswap-v4-periphery/src/libraries/Actions.sol";
 
@@ -30,6 +33,14 @@ interface IERC20Like {
     function balanceOf(address account) external view returns (uint256);
 
     function decimals() external view returns (uint8);
+
+}
+
+interface IERC4626Like {
+
+    function asset() external view returns (address);
+
+    function convertToAssets(uint256 shares) external view returns (uint256 assets);
 
 }
 
@@ -70,8 +81,9 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
     /// @custom:storage-location erc7201:sky.pau.storage.UniswapV4Facet.v1
     struct FacetStorage {
-        mapping (bytes32 poolId => uint256    maxSlippage) maxSlippages;  // 1e18 precision
-        mapping (bytes32 poolId => TickLimits limits)      tickLimits;
+        mapping (bytes32 poolId => uint256     maxSlippage) maxSlippages;  // 1e18 precision
+        mapping (bytes32 poolId => TickLimits  limits)      tickLimits;
+        mapping (address token  => TokenConfig config)      tokenConfigs;
     }
 
     // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -169,6 +181,55 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         emit UniswapV4TickLimitsSet(poolId, tickLowerMin, tickUpperMax, maxTickSpacing);
     }
 
+    /// @inheritdoc IUniswapV4Facet
+    function setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear)
+        external
+        override
+        nonReentrant
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        require(token != address(0), "UniswapV4Facet/zero-token");
+
+        address asset;
+        uint256 refUsdPrice;
+
+        if (kind == TokenKind.VAULT) {
+            // NOTE: Bounds the max USD price calculation against overflows.
+            require(maxGrowthPerYear <= 1e18, "UniswapV4Facet/invalid-max-growth");
+
+            asset = IERC4626Like(token).asset();
+
+            // Only single-level vaults over a USD-pegged asset are supported, as the underlying
+            // asset is valued at par.
+            require(!_isVault(asset), "UniswapV4Facet/nested-vault");
+
+            refUsdPrice = _getVaultUsdPrice(token, asset);
+
+            require(
+                refUsdPrice != 0 && refUsdPrice <= type(uint128).max,
+                "UniswapV4Facet/invalid-usd-price"
+            );
+        } else {
+            require(maxGrowthPerYear == 0, "UniswapV4Facet/invalid-max-growth");
+
+            // Sanity check against configuring a vault as a token valued at par.
+            // NOTE: This can not detect yield-bearing tokens that do not expose their exchange
+            //       rate through `convertToAssets` (e.g. bridged vault shares), which must never
+            //       be configured as `PEGGED`.
+            require(kind == TokenKind.NONE || !_isVault(token), "UniswapV4Facet/token-is-vault");
+        }
+
+        _getFacetStorage().tokenConfigs[token] = TokenConfig({
+            kind             : kind,
+            asset            : asset,
+            refTimestamp     : kind == TokenKind.VAULT ? uint40(block.timestamp) : 0,
+            refUsdPrice      : uint128(refUsdPrice),
+            maxGrowthPerYear : uint128(maxGrowthPerYear)
+        });
+
+        emit UniswapV4TokenConfigSet(token, kind, asset, refUsdPrice, maxGrowthPerYear);
+    }
+
     /**********************************************************************************************/
     /*** External Interactive Allocator Functions                                               ***/
     /**********************************************************************************************/
@@ -187,11 +248,13 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         nonReentrant
         onlyRole(ALLOCATOR_ROLE)
     {
-        _checkTickLimits(poolId, tickLower, tickUpper);
-
         PoolKey memory poolKey = _getPoolKeyFromPoolId(poolId);
 
         _requirePoolIdMatch(poolId, poolKey);
+
+        _syncRefUsdPrices(poolKey);
+
+        _checkTickLimits(poolId, poolKey, tickLower, tickUpper);
 
         bytes memory callData = _getMintCalldata({
             poolKey    : poolKey,
@@ -246,10 +309,12 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
         _requirePoolIdMatch(poolId, poolKey);
 
+        _syncRefUsdPrices(poolKey);
+
         // Since funds are being added to the position, the ticks of the position need to be checked
         // against the current constraints, since it's possible the position was minted under
         // outdated tick limits, or was transferred to the proxy.
-        _checkTickLimits(poolId, info.tickLower(), info.tickUpper());
+        _checkTickLimits(poolId, poolKey, info.tickLower(), info.tickUpper());
 
         bytes memory callData = _getIncreaseLiquidityCallData({
             poolKey           : poolKey,
@@ -337,9 +402,16 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
             ? Currency.unwrap(poolKey.currency1)
             : Currency.unwrap(poolKey.currency0);
 
+        _syncRefUsdPrices(poolKey);
+
+        // NOTE: Both sides are compared in USD terms, so that ERC4626 share tokens are valued at
+        //       their underlying asset value (e.g. 1 sUSDS = 1.05 USDS = 1.05 USD). Both tokens
+        //       are required to be configured, and vault exchange rates are required to be within
+        //       their allowed USD price range, which bounds the effect of a manipulated
+        //       `convertToAssets` on this check.
         require(
-            _getNormalizedBalance(tokenOut, amountOutMin) * 1e18 >=
-            _getNormalizedBalance(tokenIn, amountIn) * maxSlippage,
+            _getUsdValue(tokenOut, amountOutMin, true) * 1e18 >=
+            _getUsdValue(tokenIn, amountIn, true) * maxSlippage,
             "UniswapV4Facet/amountOutMin-too-low"
         );
 
@@ -416,6 +488,44 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     }
 
     /// @inheritdoc IUniswapV4Facet
+    function getTokenConfig(address token)
+        external
+        view
+        override
+        returns (
+            TokenKind kind,
+            address   asset,
+            uint256   refUsdPrice,
+            uint256   refTimestamp,
+            uint256   maxGrowthPerYear
+        )
+    {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        return (
+            config.kind,
+            config.asset,
+            config.refUsdPrice,
+            config.refTimestamp,
+            config.maxGrowthPerYear
+        );
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function getUsdPriceLimits(address token)
+        external
+        view
+        override
+        returns (uint256 minUsdPrice, uint256 maxUsdPrice)
+    {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        if (config.kind != TokenKind.VAULT) return (0, 0);
+
+        return (config.refUsdPrice, _getMaxUsdPrice(config));
+    }
+
+    /// @inheritdoc IUniswapV4Facet
     function getAggregateWithdrawRateLimitKey(bytes32 poolId)
         public
         pure
@@ -483,13 +593,14 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         // Account for the theoretical possibility of receiving tokens when adding liquidity by
         // using a clamped subtraction.
         // NOTE: The aggregate amount is used for aggregate deposit rate limit decrease, which makes
-        //       the assumption that the tokens are pegged and valued equally.
-        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS).
+        //       the assumption that the tokens (or their underlying assets, for ERC4626 tokens) are
+        //       pegged and valued equally.
+        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS = 1 USD).
         uint256 aggregateAmount = _clampedSub(
-            _getNormalizedBalance(token0, startingBalance0) +
-            _getNormalizedBalance(token1, startingBalance1),
-            _getNormalizedBalance(token0, endingBalance0) +
-            _getNormalizedBalance(token1, endingBalance1)
+            _getUsdValue(token0, startingBalance0, true) +
+            _getUsdValue(token1, startingBalance1, true),
+            _getUsdValue(token0, endingBalance0,   true) +
+            _getUsdValue(token1, endingBalance1,   true)
         );
 
         // NOTE: Rate limit decrease is net of any token0 or token1 received due to fees.
@@ -527,11 +638,16 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         amount1 = uint128(_getProxyBalance(token1) - startingBalance1);
 
         // NOTE: The aggregate amount is used for aggregate withdrawal rate limit decrease, which
-        //       makes the assumption that the tokens are pegged and valued equally.
-        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS).
+        //       makes the assumption that the tokens (or their underlying assets, for ERC4626
+        //       tokens) are pegged and valued equally.
+        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS = 1 USD).
+        // NOTE: Tokens are not strictly validated here, so that withdrawals are not blocked by a
+        //       token that is not configured (valued at par), or by a vault exchange rate that is
+        //       outside of its allowed USD price range or can not be queried (valued at the
+        //       closest allowed USD price).
         uint256 aggregateAmount =
-            _getNormalizedBalance(token0, amount0) +
-            _getNormalizedBalance(token1, amount1);
+            _getUsdValue(token0, amount0, false) +
+            _getUsdValue(token1, amount1, false);
 
         // NOTE: Rate limit decrease includes any token0 or token1 received due to fees.
         _decreaseRateLimit(getAggregateWithdrawRateLimitKey(poolId),     aggregateAmount);
@@ -562,24 +678,112 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         return uint128(_getProxyBalance(tokenOut) - startingBalance);
     }
 
+    /// @dev Validates the current USD price of both tokens of the pool against their allowed
+    ///      ranges, and moves the reference USD prices of vault tokens up to the current ones.
+    function _syncRefUsdPrices(PoolKey memory poolKey) internal {
+        _syncRefUsdPrice(Currency.unwrap(poolKey.currency0));
+        _syncRefUsdPrice(Currency.unwrap(poolKey.currency1));
+    }
+
+    /// @dev Moves the reference USD price of a vault token up to its current USD price, which is
+    ///      required to be within the allowed range. As the max USD price grows with the time
+    ///      elapsed since the reference was recorded, re-anchoring keeps the allowed range narrow
+    ///      (i.e. bounded by the time since the token was last used), while the cumulative growth
+    ///      of the reference is bounded by `maxGrowthPerYear`, no matter how often it is moved.
+    ///      The reference never moves down, as that would allow the USD price to be walked down
+    ///      step by step.
+    function _syncRefUsdPrice(address token) internal {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        // NOTE: Tokens that are not configured are rejected by `_getExchangeRate`.
+        if (config.kind != TokenKind.VAULT) return;
+
+        uint256 usdPrice    = _getVaultUsdPrice(token, config.asset);
+        uint256 refUsdPrice = config.refUsdPrice;
+
+        require(
+            usdPrice >= refUsdPrice && usdPrice <= _getMaxUsdPrice(config),
+            "UniswapV4Facet/usd-price-out-of-bounds"
+        );
+
+        // NOTE: The timestamp is not moved when the USD price did not change, so that vaults
+        //       that accrue yield in steps keep accumulating their growth allowance.
+        if (usdPrice == refUsdPrice) return;
+
+        // NOTE: The max USD price can exceed a `uint128`, so the cast is checked explicitly.
+        require(usdPrice <= type(uint128).max, "UniswapV4Facet/invalid-usd-price");
+
+        config.refUsdPrice  = uint128(usdPrice);
+        config.refTimestamp = uint40(block.timestamp);
+
+        emit UniswapV4RefUsdPriceUpdated(token, usdPrice);
+    }
+
     /**********************************************************************************************/
     /*** Internal View/Pure Functions                                                           ***/
     /**********************************************************************************************/
 
-    function _checkTickLimits(bytes32 poolId, int24 tickLower, int24 tickUpper)
+    function _checkTickLimits(
+        bytes32        poolId,
+        PoolKey memory poolKey,
+        int24          tickLower,
+        int24          tickUpper
+    )
         internal
         view
     {
         TickLimits storage tickLimits = _getFacetStorage().tickLimits[poolId];
 
-        require(tickLimits.maxTickSpacing != 0,       "UniswapV4Facet/tickLimits-not-set");
-        require(tickLower < tickUpper,                "UniswapV4Facet/ticks-misordered");
-        require(tickLower >= tickLimits.tickLowerMin, "UniswapV4Facet/tickLower-too-low");
-        require(tickUpper <= tickLimits.tickUpperMax, "UniswapV4Facet/tickUpper-too-high");
+        require(tickLimits.maxTickSpacing != 0, "UniswapV4Facet/tickLimits-not-set");
+        require(tickLower < tickUpper,          "UniswapV4Facet/ticks-misordered");
 
+        // NOTE: No separate width limit in underlying terms is needed, as converting prices into
+        //       underlying terms scales all of them by the same factor (i.e. shifts all ticks by
+        //       the same offset), so `maxTickSpacing` bounds the width in both terms.
         require(
             uint256(int256(tickUpper) - int256(tickLower)) <= tickLimits.maxTickSpacing,
             "UniswapV4Facet/tickSpacing-too-wide"
+        );
+
+        // The tick limits are expressed in "underlying ticks", i.e. ticks of the equivalent pool
+        // between the underlying assets of the tokens (e.g. USDS/USDT for a sUSDS/sUSDT pool), so
+        // that they do not need to be updated as vault yield accrues. For pools of USD-pegged
+        // tokens, underlying ticks are the same as raw ticks.
+        // The price at a tick is converted into underlying terms by the ratio of the exchange
+        // rates of the tokens (assets per share), which is 1 for non-vault tokens:
+        //
+        //   underlyingPrice = rawPrice * (assets1 / unit1) / (assets0 / unit0)
+        //
+        // NOTE: Both tokens are required to be configured, and vault exchange rates are required
+        //       to be within their allowed USD price range, which bounds the effect of a
+        //       manipulated `convertToAssets` on this check to the width of that range.
+        ( , uint256 unit0, uint256 assets0, ) =
+            _getExchangeRate(Currency.unwrap(poolKey.currency0), true);
+
+        ( , uint256 unit1, uint256 assets1, ) =
+            _getExchangeRate(Currency.unwrap(poolKey.currency1), true);
+
+        uint256 numerator   = assets1 * unit0;
+        uint256 denominator = unit1   * assets0;
+
+        // Underlying ticks are equal to raw ticks, so they can be compared directly and exactly.
+        if (numerator == denominator) {
+            require(tickLower >= tickLimits.tickLowerMin, "UniswapV4Facet/tickLower-too-low");
+            require(tickUpper <= tickLimits.tickUpperMax, "UniswapV4Facet/tickUpper-too-high");
+            return;
+        }
+
+        // The position's converted prices are rounded in the direction that is most restrictive.
+        require(
+            FullMath.mulDiv(_getPriceX96AtTick(tickLower), numerator, denominator) >=
+            _getPriceX96AtTick(tickLimits.tickLowerMin),
+            "UniswapV4Facet/tickLower-too-low"
+        );
+
+        require(
+            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tickUpper), numerator, denominator) <=
+            _getPriceX96AtTick(tickLimits.tickUpperMax),
+            "UniswapV4Facet/tickUpper-too-high"
         );
     }
 
@@ -756,6 +960,151 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         returns (uint256 normalizedBalance)
     {
         return balance * 1e18 / (10 ** IERC20Like(token).decimals());
+    }
+
+    /// @dev Returns the exchange rate of `token` as the amount of `asset` (in base units) that one
+    ///      whole `token` (`unit`) is worth. Non-vault tokens are their own asset, at a 1:1 rate.
+    ///      For vaults, the USD price of one whole share (i.e. the exchange rate, normalized to
+    ///      1e18 precision, with the underlying asset valued at par) is validated against the
+    ///      allowed USD price range of the vault:
+    ///      - If `strict`, the token must be configured and the USD price must be within the range.
+    ///      - Otherwise, tokens that are not configured are valued at par, the USD price is clamped
+    ///        to the range (using the reference USD price if the exchange rate can not be queried),
+    ///        and `clamped` is true if the returned exchange rate differs from the one reported by
+    ///        the vault.
+    function _getExchangeRate(address token, bool strict)
+        internal
+        view
+        returns (address asset, uint256 unit, uint256 assets, bool clamped)
+    {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        unit = 10 ** IERC20Like(token).decimals();
+
+        if (config.kind != TokenKind.VAULT) {
+            // Tokens fail closed when not configured, so that no token is implicitly valued at par.
+            require(!strict || config.kind == TokenKind.PEGGED, "UniswapV4Facet/token-not-configured");
+
+            return (token, unit, unit, false);
+        }
+
+        asset = config.asset;
+
+        uint256 minUsdPrice = config.refUsdPrice;
+        uint256 maxUsdPrice = _getMaxUsdPrice(config);
+
+        uint256 usdPrice;
+
+        if (strict) {
+            assets   = IERC4626Like(token).convertToAssets(unit);
+            usdPrice = _getNormalizedBalance(asset, assets);
+
+            require(
+                usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice,
+                "UniswapV4Facet/usd-price-out-of-bounds"
+            );
+
+            return (asset, unit, assets, false);
+        }
+
+        bool success;
+
+        ( success, assets ) = _tryConvertToAssets(token, unit);
+
+        usdPrice = success ? _getNormalizedBalance(asset, assets) : minUsdPrice;
+
+        if (success && usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice) {
+            return (asset, unit, assets, false);
+        }
+
+        uint256 clampedUsdPrice = usdPrice < minUsdPrice
+            ? minUsdPrice
+            : usdPrice > maxUsdPrice ? maxUsdPrice : usdPrice;
+
+        return (asset, unit, clampedUsdPrice * (10 ** IERC20Like(asset).decimals()) / 1e18, true);
+    }
+
+    /// @dev Returns the max allowed USD price of one whole share of a vault, which grows linearly
+    ///      with the time elapsed since the reference USD price was recorded.
+    function _getMaxUsdPrice(TokenConfig storage config)
+        internal
+        view
+        returns (uint256 maxUsdPrice)
+    {
+        uint256 refUsdPrice = config.refUsdPrice;
+
+        // NOTE: Can not overflow, as `refUsdPrice < 2^128`, `maxGrowthPerYear <= 1e18 < 2^60` and
+        //       the elapsed time is less than 2^40.
+        return refUsdPrice + (
+            refUsdPrice * config.maxGrowthPerYear * (block.timestamp - config.refTimestamp) /
+            (1e18 * 365 days)
+        );
+    }
+
+    /// @dev Returns the USD price of one whole share of `vault` (1e18 precision), i.e. its
+    ///      exchange rate with the underlying asset valued at par.
+    function _getVaultUsdPrice(address vault, address asset)
+        internal
+        view
+        returns (uint256 usdPrice)
+    {
+        return _getNormalizedBalance(
+            asset,
+            IERC4626Like(vault).convertToAssets(10 ** IERC20Like(vault).decimals())
+        );
+    }
+
+    /// @dev Returns the raw price at `tick` (token1 base units per token0 base unit) in Q96
+    ///      precision (at most 224 bits).
+    function _getPriceX96AtTick(int24 tick) internal pure returns (uint256 priceX96) {
+        uint256 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(tick);
+
+        return FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+    }
+
+    /// @dev Returns the USD value of `amount` of `token` with 1e18 precision, under the assumption
+    ///      that `token` is either a USD-pegged token, or an ERC4626 vault with a USD-pegged
+    ///      underlying asset. See `_getExchangeRate` for the meaning of `strict`.
+    function _getUsdValue(address token, uint256 amount, bool strict)
+        internal
+        view
+        returns (uint256 usdValue)
+    {
+        ( address asset, uint256 unit, uint256 assets, bool clamped ) =
+            _getExchangeRate(token, strict);
+
+        if (asset == token) return _getNormalizedBalance(token, amount);
+
+        // Use the exact conversion of the vault, unless the exchange rate was clamped.
+        return _getNormalizedBalance(
+            asset,
+            clamped
+                ? FullMath.mulDiv(amount, assets, unit)
+                : IERC4626Like(token).convertToAssets(amount)
+        );
+    }
+
+    /// @dev Returns whether `token` behaves like an ERC4626 vault, by probing `convertToAssets`.
+    ///      A token that does not implement it (and reverts) is considered not to be a vault.
+    ///      NOTE: Only used as a sanity check when configuring tokens.
+    function _isVault(address token) internal view returns (bool isVault) {
+        ( isVault, ) = _tryConvertToAssets(token, 1);
+    }
+
+    function _tryConvertToAssets(address vault, uint256 shares)
+        internal
+        view
+        returns (bool success, uint256 assets)
+    {
+        bytes memory data;
+
+        ( success, data ) = vault.staticcall(
+            abi.encodeCall(IERC4626Like.convertToAssets, (shares))
+        );
+
+        if (!success || data.length < 32) return (false, 0);
+
+        return (true, abi.decode(data, (uint256)));
     }
 
     function _getPoolKeyAndPositionInfo(uint256 tokenId)
