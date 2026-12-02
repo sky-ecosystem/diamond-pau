@@ -72,7 +72,7 @@ Uniswap V3 operations use several rate limit keys per pool:
 Uniswap V3 operations use different slippage models depending on the operation:
 
 - **`addLiquidity` (mint and increase) and `removeLiquidity`:** Require the per-pool `maxSlippage` to be configured (cannot be zero). For add-liquidity, caller-supplied `min.amount0` / `min.amount1` are validated against TWAP-derived expected amounts before execution. For remove-liquidity, the same minimums are checked against the amounts actually received after execution.
-- **`swap`:** Does not check `maxSlippage`. Requires a nonzero caller-supplied `minAmountOut` and uses a TWAP-derived `sqrtPriceLimitX96` bounded by the per-pool `swapMaxTickDelta` as the on-chain price boundary.
+- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Requires a nonzero caller-supplied `minAmountOut` and uses a TWAP-derived `sqrtPriceLimitX96` bounded by the per-pool `swapMaxTickDelta` as the on-chain price boundary. After execution, the output must be at least the input actually spent, converted 1:1 to the output token's decimals and scaled by `maxSlippage`. This relies on the 1:1 equal-value assumption between the pool's tokens.
 
 ### Requirements
 

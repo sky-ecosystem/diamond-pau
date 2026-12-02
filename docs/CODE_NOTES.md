@@ -117,7 +117,14 @@ All swap and liquidity operations require `maxSlippage != 0`. Each facet enforce
 require(maxSlippage != 0, "CurveFacet/max-slippage-not-set");
 require(maxSlippage != 0, "AaveFacet/max-slippage-not-set");
 require(maxSlippage != 0, "AaveV4Facet/max-slippage-not-set");
+require(maxSlippage != 0, "UniswapV3Facet/max-slippage-not-set");
 require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+```
+
+`UniswapV3Facet` swaps also bound the realized output against a 1:1 rate between the pool tokens, adjusted for decimals:
+
+```solidity
+require(amountOut >= minAmountOutThreshold, "UniswapV3Facet/min-amount-out-too-low");
 ```
 
 **Rationale:** Zero slippage would disable protection, allowing arbitrarily bad trades by compromised allocators.
