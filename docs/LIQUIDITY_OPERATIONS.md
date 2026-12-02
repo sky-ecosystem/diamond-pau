@@ -109,12 +109,58 @@ Uniswap V4 operations use several rate limit keys per pool:
 
 Uniswap V4 operations use different slippage models depending on the operation:
 
-- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the caller-supplied `amountOutMin`, normalized to 18 decimals, is no less than the normalized `amountIn` scaled by `maxSlippage`. This relies on the 1:1 equal-value assumption between the pool's tokens.
-- **`mintPosition`, `increasePosition`, `decreasePosition`:** Do not check `maxSlippage`. They rely on caller-supplied `amount0Max` / `amount1Max` (mint and increase) or `amount0Min` / `amount1Min` (decrease) as boundaries enforced by the position manager, together with the per-pool tick limits (`tickLowerMin`, `tickUpperMax`, `maxTickSpacing`) on `mintPosition` and `increasePosition`.
+- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the value of the caller-supplied `amountOutMin` is no less than the value of `amountIn` scaled by `maxSlippage`, where values are derived from the prices of the pricing modules of the two tokens (see [Token Pricing](#token-pricing)).
+- **`mintPosition`, `increasePosition`, `decreasePosition`:** Do not check `maxSlippage`. They rely on caller-supplied `amount0Max` / `amount1Max` (mint and increase) or `amount0Min` / `amount1Min` (decrease) as boundaries enforced by the position manager, together with the per-pool tick limits (`tickLowerMinPrice`, `tickUpperMaxPrice`, `maxTickSpacing`) on `mintPosition` and `increasePosition`.
+
+### Token Pricing
+
+The facet has no knowledge of what a token is worth. Every token of a pool must have a pricing module set by the admin via `setPricingModule(token, module)` (and read with `getPricingModule(token)`), and there is no fallback: a token without a module makes `mintPosition`, `increasePosition`, `decreasePosition` and `swap` revert. Passing the zero address as the module unsets the token.
+
+Pricing modules (`IPricingModule`) are separately deployed contracts, each with an admin (`owner`) that has 1-step ownership transfer:
+
+- **`currentPrice()`:** Not a view function, so that the module can validate and checkpoint the price. Called by `mintPosition`, `increasePosition` and `swap`, and reverts if the price is not acceptable.
+- **`lastPrice()`:** View function returning the price as of the last checkpoint, which never queries the token. Called by `decreasePosition`, so that withdrawals can not be blocked by a module that can not provide a valid current price.
+- **`scale()`:** Precision of the prices.
+
+Prices are for **one base unit** of the token, in a denomination shared by all tokens of a pool, with precision `scale()`. The value of `amount` base units is `amount * price`, which makes token decimals irrelevant to the facet. The facet requires the two modules of a pool to have the same `scale()`, and assumes (but can not check) that they share the same denomination. `scale` must be large enough for the price of a base unit of the most granular token to be precise (e.g. with a `scale` of `1e18`, an 18 decimals token worth 1.05 units is priced at `1`, so `1e36` should be used for pools with 18 decimals tokens).
+
+Values are used for the aggregate deposit and withdraw rate limits (which are therefore in units of `scale()`), and the swap `maxSlippage` check. Prices are also used to convert tick limits (see [Tick Limits](#tick-limits)).
+
+The modules (in `src/facets/uniswap-v4/pricing-modules`) are:
+
+- **`StablePricingModule(owner, scale, tokenDecimals)`:** A fixed price for pegged tokens, where one whole token is worth `1.0` of the denomination (`scale / 10**tokenDecimals` per base unit, so `scale` must be a multiple of `10**tokenDecimals`).
+- **`VaultPricingModule(owner, scale, vault, assetPricingModule)`:** Prices the shares of an ERC4626 vault as their exchange rate (`convertToAssets`, sampled at `1e36` shares for precision) times the price of the vault's underlying asset, which comes from another pricing module (e.g. a `StablePricingModule`, or another vault module for nested vaults). Every `currentPrice()` checkpoints the exchange rate, which is what `lastPrice()` uses. It applies no bounds.
+- **`BoundedVaultPricingModule(owner, scale, vault, assetPricingModule, maxGrowthPerYear)`:** A `VaultPricingModule` that requires the exchange rate to be within:
+
+```
+[lastRate, lastRate * (1 + maxGrowthPerYear * elapsed / 365 days)]
+```
+
+where `lastRate` is the reference exchange rate and `elapsed` is the time since it was recorded. Every `currentPrice()` that sees a higher rate moves the reference up to it, so the allowed range stays narrow (bounded by the time since the module was last used), while the cumulative growth is bounded no matter how often the reference is moved. As the growth allowance applies on top of the moved reference, it compounds, so the cumulative growth is bounded by `exp(maxGrowthPerYear)` per year rather than `1 + maxGrowthPerYear` (e.g. ~10.52% instead of 10%, or ~22.14% instead of 20%). The reference never moves down: a lower rate (e.g. a vault loss) blocks `currentPrice()` until the admin calls `resetCheckpoint()`. The bounds apply to the exchange rate only, as the price of the underlying asset is validated by its own module. The current range can be read with `getRateLimits()`, and `maxGrowthPerYear` (which also re-anchors the reference to the current rate) is set with `setMaxGrowthPerYear`.
+
+`currentPrice()` is permissionless, so the bounds are what limit the effect of a manipulated exchange rate being checkpointed.
+
+### Tick Limits
+
+Tick limits are configured per pool via `setTickLimits(poolId, tickLowerMinPrice, tickUpperMaxPrice, maxTickSpacing)`:
+
+- **`tickLowerMinPrice` / `tickUpperMaxPrice`:** Min price at the lower tick and max price at the upper tick of a position (1e18 precision), relative to the fair price of the pool, i.e. the price of token1 per unit of token0 implied by the two pricing modules, where `1e18` is parity (e.g. `0.99e18` and `1.01e18` for 1% around the fair price).
+- **`maxTickSpacing`:** Max width of a position (`tickUpper - tickLower`) in raw pool ticks.
+
+The raw price at each tick of a position (token1 base units per token0 base unit) is converted to be relative to the fair price (`price0 / price1`, the prices of one base unit of each token):
+
+```
+relativePrice = rawPrice * price1 / price0
+```
+
+The converted price is rounded down at the lower tick and up at the upper tick, i.e. in the most restrictive direction. This makes the limits independent of token decimals, and they do not need to be updated as, for example, a vault accrues yield. As the conversion scales all prices of a pool by the same factor, `maxTickSpacing` bounds the width of a position equally in relative terms.
+
+Passing all zeros clears the limits, which disables `mintPosition` and `increasePosition`. Position ticks are re-checked against the current limits on every `increasePosition`.
 
 ### Requirements
 
-- Onboarded pools should be limited to those with 1:1 stablecoin pairs.
+- Both tokens of a pool must be priced in the same denomination and with the same `scale()`.
+- Every token of a pool must have a pricing module set via `setPricingModule` for `mintPosition`, `increasePosition`, `decreasePosition` and `swap`
 - Tick limits must be configured for `mintPosition` and `increasePosition`
 - `maxSlippage` must be configured per pool for `swap`
 - Only hookless pools can be onboarded. Rate limit decreases are calculated from token balance differences before and after pool interactions, and empty `hookData` is passed. Pool hooks (if present) could manipulate token balances during the call to bypass the rate limit decrease.

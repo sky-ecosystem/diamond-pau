@@ -34,6 +34,21 @@ Certain protocols require initialization before PAU can safely interact with the
 
 **Requirement:** Uniswap V4 pools must be seeded with initial liquidity before use. Seeding must be done to an unrecoverable address (e.g, address(1)). This will prevent any unintended behaviours.
 
+### Uniswap V4 Token Pricing
+
+**Requirement:** Every token of an onboarded Uniswap V4 pool **MUST** have a pricing module set via `setPricingModule` (see [Token Pricing](./LIQUIDITY_OPERATIONS.md#token-pricing)).
+
+| Aspect                     | Details |
+| -------------------------- | ------- |
+| **Upgrades**               | Pricing modules of the tokens of already onboarded pools must be set in the same spell that upgrades the facet, otherwise all operations with those tokens revert |
+| **Denomination and scale** | Both tokens of a pool **MUST** have modules with the same denomination (not checked) and `scale()` (checked). The `scale` **MUST** be large enough for the price of one base unit to be precise (e.g. `1e36` for pools with 18 decimals tokens) |
+| **`StablePricingModule`**  | Only for tokens that are pegged to the denomination. Yield-bearing tokens (including vault shares) **MUST NOT** use it |
+| **Vault modules**          | Only for ERC4626 vaults whose exchange rate can not be manipulated within a transaction (e.g. sUSDS, SparkVault V2). The underlying asset needs its own pricing module |
+| **`maxGrowthPerYear`**     | Should be set above the max expected yield of the vault (otherwise `currentPrice()` reverts until the admin re-anchors the module), but as low as possible, as it bounds how far `convertToAssets` can deviate from the last observed rate |
+| **Tick limits**            | The vault price is accepted anywhere within its allowed range, whose width grows with the time since the module was last used (e.g. ~0.03% after one day at 10% per year), which shifts the relative price at the ticks of a position accordingly. The tick limits (`tickLowerMinPrice`, `tickUpperMaxPrice`) should be sized with that slack in mind, or the module should be used regularly |
+| **Exchange rate decrease** | A vault rate below the reference blocks minting, increasing and swapping, and requires an investigation and a `resetCheckpoint()` by the module admin. Withdrawals are not blocked |
+| **Module admin**           | The owner of a pricing module can change its parameters and has 1-step ownership transfer, so it **MUST** be a trusted, secured address (e.g. the same governance as the facet admin) |
+
 ---
 
 ## Token Requirements
