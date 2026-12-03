@@ -18,8 +18,8 @@ interface IControllerLike {
 
     function setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinUsdPrice,
+        uint256 tickUpperMaxUsdPrice,
         uint24  maxTickSpacing
     ) external;
 
@@ -34,7 +34,7 @@ interface IControllerLike {
     function getTickLimits(bytes32 poolId)
         external
         view
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+        returns (uint256 tickLowerMinUsdPrice, uint256 tickUpperMaxUsdPrice, uint24 maxTickSpacing);
 
     function getTokenConfig(address token)
         external
@@ -338,20 +338,24 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
     function test_setTickLimits() external {
         vm.expectEmit(address(controller));
-        emit IUniswapV4Facet.UniswapV4TickLimitsSet(_POOL_ID, -60, 60, 20);
+        emit IUniswapV4Facet.UniswapV4TickLimitsSet(_POOL_ID, 0.99e18, 1.01e18, 20);
 
         vm.record();
 
         vm.prank(admin);
-        controller.setTickLimits(_POOL_ID, -60, 60, 20);
+        controller.setTickLimits(_POOL_ID, 0.99e18, 1.01e18, 20);
 
         _assertReentrancyGuardWrittenToTwice(address(controller));
 
-        ( int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing ) = controller.getTickLimits(_POOL_ID);
+        (
+            uint256 tickLowerMinUsdPrice,
+            uint256 tickUpperMaxUsdPrice,
+            uint24  maxTickSpacing
+        ) = controller.getTickLimits(_POOL_ID);
 
-        assertEq(tickLowerMin,   -60);
-        assertEq(tickUpperMax,   60);
-        assertEq(maxTickSpacing, 20);
+        assertEq(tickLowerMinUsdPrice, 0.99e18);
+        assertEq(tickUpperMaxUsdPrice, 1.01e18);
+        assertEq(maxTickSpacing,       20);
     }
 
     /**********************************************************************************************/

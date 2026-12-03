@@ -52,8 +52,8 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     // Max growth of the USD price of vault tokens, well above the yield of the tested vaults.
     uint256 internal constant _MAX_GROWTH_PER_YEAR = 0.2e18;
 
-    // Underlying tick limits are set to `_fairUnderlyingTick -/+ _TICK_RANGE` (roughly 0.999 to
-    // 1.001 in USD terms).
+    // Tick limits are set to the USD prices at the underlying ticks `_fairUnderlyingTick -/+
+    // _TICK_RANGE` (roughly 0.999 to 1.001 in USD terms).
     int24 internal constant _TICK_RANGE = 10;
 
     bytes32 internal _poolId;
@@ -70,8 +70,8 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     // Underlying tick at which 1 underlying asset0 is worth 1 underlying asset1 (i.e. the peg).
     int24 internal _fairUnderlyingTick;
 
-    int24 internal _tickLowerMin;
-    int24 internal _tickUpperMax;
+    uint256 internal _tickLowerMinUsdPrice;
+    uint256 internal _tickUpperMaxUsdPrice;
 
     // Liquidity amount that corresponds to roughly 100k USD of each token over a 20 tick range.
     uint128 internal _liquidity;
@@ -237,25 +237,63 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         denominator = _unit1 * _getAssetsPerUnit(_token0, _unit0);
     }
 
+    // Ratio by which raw prices are scaled into USD prices (same as in the facet).
+    function _getUsdRatio() internal view returns (uint256 numerator, uint256 denominator) {
+        ( numerator, denominator ) = _getUnderlyingRatio();
+
+        numerator   *= _getAssetUnit(_token0);
+        denominator *= _getAssetUnit(_token1);
+    }
+
+    // USD price (1e18 precision) at a raw `tick`, rounded the same way as in the facet.
+    function _getUsdPriceAtRawTick(int24 tick, bool roundUp) internal view returns (uint256) {
+        ( uint256 numerator, uint256 denominator ) = _getUsdRatio();
+
+        if (!roundUp) {
+            return FullMath.mulDiv(
+                FullMath.mulDiv(_getPriceX96AtTick(tick), numerator, denominator),
+                1e18,
+                1 << 96
+            );
+        }
+
+        return FullMath.mulDivRoundingUp(
+            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick), numerator, denominator),
+            1e18,
+            1 << 96
+        );
+    }
+
+    // USD price (1e18 precision) at an underlying tick, i.e. a tick of the equivalent pool between
+    // the underlying assets of the tokens, which only depends on the decimals of the assets.
+    function _getUsdPriceAtUnderlyingTick(int24 tick, bool roundUp) internal view returns (uint256) {
+        uint256 assetUnit0 = _getAssetUnit(_token0);
+        uint256 assetUnit1 = _getAssetUnit(_token1);
+
+        if (!roundUp) {
+            return FullMath.mulDiv(
+                FullMath.mulDiv(_getPriceX96AtTick(tick), assetUnit0, assetUnit1),
+                1e18,
+                1 << 96
+            );
+        }
+
+        return FullMath.mulDivRoundingUp(
+            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick), assetUnit0, assetUnit1),
+            1e18,
+            1 << 96
+        );
+    }
+
     function _isValidTickLower(int24 tick) internal view returns (bool) {
-        ( uint256 numerator, uint256 denominator ) = _getUnderlyingRatio();
-
-        if (numerator == denominator) return tick >= _tickLowerMin;
-
-        return FullMath.mulDiv(_getPriceX96AtTick(tick), numerator, denominator) >=
-            _getPriceX96AtTick(_tickLowerMin);
+        return _getUsdPriceAtRawTick(tick, false) >= _tickLowerMinUsdPrice;
     }
 
     function _isValidTickUpper(int24 tick) internal view returns (bool) {
-        ( uint256 numerator, uint256 denominator ) = _getUnderlyingRatio();
-
-        if (numerator == denominator) return tick <= _tickUpperMax;
-
-        return FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick), numerator, denominator) <=
-            _getPriceX96AtTick(_tickUpperMax);
+        return _getUsdPriceAtRawTick(tick, true) <= _tickUpperMaxUsdPrice;
     }
 
-    // Lowest raw tick that satisfies the underlying `tickLowerMin`.
+    // Lowest raw tick that satisfies `_tickLowerMinUsdPrice`.
     function _getLowestValidTickLower() internal view returns (int24 tick) {
         tick = _getFairTick();
 
@@ -263,7 +301,7 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         while (!_isValidTickLower(tick)) ++tick;
     }
 
-    // Highest raw tick that satisfies the underlying `tickUpperMax`.
+    // Highest raw tick that satisfies `_tickUpperMaxUsdPrice`.
     function _getHighestValidTickUpper() internal view returns (int24 tick) {
         tick = _getFairTick();
 
@@ -351,16 +389,18 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         });
     }
 
+    // Sets the tick limits to the USD prices at the underlying ticks `tickLowerMin` and
+    // `tickUpperMax`.
     function _setTickLimits(int24 tickLowerMin, int24 tickUpperMax) internal {
-        _tickLowerMin = tickLowerMin;
-        _tickUpperMax = tickUpperMax;
+        _tickLowerMinUsdPrice = _getUsdPriceAtUnderlyingTick(tickLowerMin, false);
+        _tickUpperMaxUsdPrice = _getUsdPriceAtUnderlyingTick(tickUpperMax, true);
 
         vm.prank(SPARK_PROXY);
         mainnetController.uniswapV4_setTickLimits({
-            poolId         : _poolId,
-            tickLowerMin   : tickLowerMin,
-            tickUpperMax   : tickUpperMax,
-            maxTickSpacing : 100
+            poolId               : _poolId,
+            tickLowerMinUsdPrice : _tickLowerMinUsdPrice,
+            tickUpperMaxUsdPrice : _tickUpperMaxUsdPrice,
+            maxTickSpacing       : 100
         });
     }
 
@@ -471,10 +511,10 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         int24 tickLower = _getLowestValidTickLower();
         int24 tickUpper = _getHighestValidTickUpper();
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         this.externalMint(tickLower - 1, tickUpper);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         this.externalMint(tickLower, tickUpper + 1);
 
         uint256 tokenId = _mint(tickLower, tickUpper);
@@ -499,12 +539,12 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         // Position ticks are re-checked against the current limits on increase.
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE + 1, _fairUnderlyingTick + _TICK_RANGE);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         this.externalIncrease(tokenId);
 
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE - 1);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         this.externalIncrease(tokenId);
 
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE);
@@ -1073,10 +1113,10 @@ contract MainnetController_UniswapV4_UsdPrice_SUSDS_USDT_Tests is UniswapV4_Yiel
         // sUSDS has accrued yield, so the same raw ticks are now a lower USDT per USDS price.
         assertGt(IERC4626Like(Ethereum.SUSDS).convertToAssets(1e18), rate * 1.04e18 / 1e18);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         this.externalMint(tickLower, tickUpper);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         this.externalIncrease(tokenId);
 
         // Without any governance action, the allowed raw tick range has moved with the rate.
@@ -1088,10 +1128,10 @@ contract MainnetController_UniswapV4_UsdPrice_SUSDS_USDT_Tests is UniswapV4_Yiel
 
         assertApproxEqAbs(newTickUpper - newTickLower, tickUpper - tickLower, 1);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         this.externalMint(newTickLower - 1, newTickUpper);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         this.externalMint(newTickLower, newTickUpper + 1);
 
         _mint(newTickLower, newTickUpper);

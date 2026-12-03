@@ -32,9 +32,9 @@ interface IUniswapV4Facet is IFacet {
     /**********************************************************************************************/
 
     struct TickLimits {
-        int24  tickLowerMin;
-        int24  tickUpperMax;
-        uint24 maxTickSpacing;
+        uint256 tickLowerMinUsdPrice;  // Min USD price at the lower tick (1e18 = peg)
+        uint256 tickUpperMaxUsdPrice;  // Max USD price at the upper tick (1e18 = peg)
+        uint24  maxTickSpacing;
     }
 
     struct TokenConfig {
@@ -126,15 +126,15 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Emitted when tick limits for a pool are updated.
-     * @param  poolId         Uniswap V4 pool identifier.
-     * @param  tickLowerMin   Minimum allowed lower underlying tick for positions.
-     * @param  tickUpperMax   Maximum allowed upper underlying tick for positions.
-     * @param  maxTickSpacing Maximum allowed tick spacing between lower and upper.
+     * @param  poolId               Uniswap V4 pool identifier.
+     * @param  tickLowerMinUsdPrice Minimum allowed USD price (1e18 precision) at the lower tick.
+     * @param  tickUpperMaxUsdPrice Maximum allowed USD price (1e18 precision) at the upper tick.
+     * @param  maxTickSpacing       Maximum allowed tick spacing between lower and upper.
      */
     event UniswapV4TickLimitsSet(
         bytes32 indexed poolId,
-        int24           tickLowerMin,
-        int24           tickUpperMax,
+        uint256         tickLowerMinUsdPrice,
+        uint256         tickUpperMaxUsdPrice,
         uint24          maxTickSpacing
     );
 
@@ -230,25 +230,27 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Sets the tick limits for liquidity positions on a pool.
-     * @dev    `tickLowerMin` and `tickUpperMax` are "underlying ticks", i.e. ticks of the
-     *         equivalent pool between the underlying assets of the tokens (e.g. USDS/USDT for a
-     *         sUSDS/sUSDT pool). The ticks of a position are converted into underlying ticks using
-     *         the current exchange rates of ERC4626 tokens, so that the limits do not need to be
-     *         updated as yield accrues. For pools of non-vault tokens, underlying ticks are raw
-     *         pool ticks.
+     * @dev    `tickLowerMinUsdPrice` and `tickUpperMaxUsdPrice` are prices in USD terms, i.e. the
+     *         USD value of token1 per 1 USD of token0 (1e18 = both sides valued equally, e.g.
+     *         `0.99e18` and `1.01e18` for 1% around the peg). The price at each tick of a position
+     *         is converted into USD terms using the decimals of the tokens and, for ERC4626
+     *         tokens, their current exchange rate, so that the limits are independent of token
+     *         decimals and do not need to be updated as yield accrues.
+     *         `maxTickSpacing` is in raw pool ticks, which bounds the width of a position equally
+     *         in USD terms, as the conversion scales all prices by the same factor.
      *         Pass all zeros to clear the limits, which disables minting and increasing positions.
      *         NOTE: The exchange rate of a vault token is accepted anywhere within its allowed USD
      *         price range (see `setTokenConfig`), so the limits should be sized with the width of
      *         that range in mind.
-     * @param  poolId         Uniswap V4 pool identifier.
-     * @param  tickLowerMin   Minimum allowed lower underlying tick.
-     * @param  tickUpperMax   Maximum allowed upper underlying tick.
-     * @param  maxTickSpacing Maximum allowed tick spacing between bounds.
+     * @param  poolId               Uniswap V4 pool identifier.
+     * @param  tickLowerMinUsdPrice Minimum allowed USD price (1e18 precision) at the lower tick.
+     * @param  tickUpperMaxUsdPrice Maximum allowed USD price (1e18 precision) at the upper tick.
+     * @param  maxTickSpacing       Maximum allowed tick spacing between bounds.
      */
     function setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinUsdPrice,
+        uint256 tickUpperMaxUsdPrice,
         uint24  maxTickSpacing
     )
         external;
@@ -342,15 +344,15 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Returns the configured tick limits for a Uniswap V4 pool.
-     * @param  poolId         Uniswap V4 pool identifier.
-     * @return tickLowerMin   Minimum allowed lower underlying tick.
-     * @return tickUpperMax   Maximum allowed upper underlying tick.
-     * @return maxTickSpacing Maximum allowed tick spacing.
+     * @param  poolId               Uniswap V4 pool identifier.
+     * @return tickLowerMinUsdPrice Minimum allowed USD price (1e18 precision) at the lower tick.
+     * @return tickUpperMaxUsdPrice Maximum allowed USD price (1e18 precision) at the upper tick.
+     * @return maxTickSpacing       Maximum allowed tick spacing.
      */
     function getTickLimits(bytes32 poolId)
         external
         view
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+        returns (uint256 tickLowerMinUsdPrice, uint256 tickUpperMaxUsdPrice, uint24 maxTickSpacing);
 
     /**
      * @notice Returns the configuration of a token.

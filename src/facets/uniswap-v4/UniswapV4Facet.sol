@@ -157,8 +157,8 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     /// @inheritdoc IUniswapV4Facet
     function setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinUsdPrice,
+        uint256 tickUpperMaxUsdPrice,
         uint24  maxTickSpacing
     )
         external
@@ -169,18 +169,27 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         require(poolId != bytes32(0), "UniswapV4Facet/zero-pool-id");
 
         require(
-            ((tickLowerMin == 0) && (tickUpperMax == 0) && (maxTickSpacing == 0)) ||
-            ((maxTickSpacing > 0) && (tickLowerMin < tickUpperMax)),
+            (
+                (tickLowerMinUsdPrice == 0) &&
+                (tickUpperMaxUsdPrice == 0) &&
+                (maxTickSpacing       == 0)
+            ) ||
+            ((maxTickSpacing > 0) && (tickLowerMinUsdPrice < tickUpperMaxUsdPrice)),
             "UniswapV4Facet/invalid-ticks"
         );
 
         _getFacetStorage().tickLimits[poolId] = TickLimits({
-            tickLowerMin   : tickLowerMin,
-            tickUpperMax   : tickUpperMax,
-            maxTickSpacing : maxTickSpacing
+            tickLowerMinUsdPrice : tickLowerMinUsdPrice,
+            tickUpperMaxUsdPrice : tickUpperMaxUsdPrice,
+            maxTickSpacing       : maxTickSpacing
         });
 
-        emit UniswapV4TickLimitsSet(poolId, tickLowerMin, tickUpperMax, maxTickSpacing);
+        emit UniswapV4TickLimitsSet(
+            poolId,
+            tickLowerMinUsdPrice,
+            tickUpperMaxUsdPrice,
+            maxTickSpacing
+        );
     }
 
     /// @inheritdoc IUniswapV4Facet
@@ -482,11 +491,15 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         external
         view
         override
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing)
+        returns (uint256 tickLowerMinUsdPrice, uint256 tickUpperMaxUsdPrice, uint24 maxTickSpacing)
     {
         TickLimits storage tickLimits = _getFacetStorage().tickLimits[poolId];
 
-        return (tickLimits.tickLowerMin, tickLimits.tickUpperMax, tickLimits.maxTickSpacing);
+        return (
+            tickLimits.tickLowerMinUsdPrice,
+            tickLimits.tickUpperMaxUsdPrice,
+            tickLimits.maxTickSpacing
+        );
     }
 
     /// @inheritdoc IUniswapV4Facet
@@ -739,53 +752,52 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         require(tickLimits.maxTickSpacing != 0, "UniswapV4Facet/tickLimits-not-set");
         require(tickLower < tickUpper,          "UniswapV4Facet/ticks-misordered");
 
-        // NOTE: No separate width limit in underlying terms is needed, as converting prices into
-        //       underlying terms scales all of them by the same factor (i.e. shifts all ticks by
-        //       the same offset), so `maxTickSpacing` bounds the width in both terms.
+        // NOTE: No separate width limit in USD terms is needed, as converting prices into USD
+        //       terms scales all of them by the same factor (i.e. shifts all ticks by the same
+        //       offset), so `maxTickSpacing` bounds the width in both terms.
         require(
             uint256(int256(tickUpper) - int256(tickLower)) <= tickLimits.maxTickSpacing,
             "UniswapV4Facet/tickSpacing-too-wide"
         );
 
-        // The tick limits are expressed in "underlying ticks", i.e. ticks of the equivalent pool
-        // between the underlying assets of the tokens (e.g. USDS/USDT for a sUSDS/sUSDT pool), so
-        // that they do not need to be updated as vault yield accrues. For pools of USD-pegged
-        // tokens, underlying ticks are the same as raw ticks.
-        // The price at a tick is converted into underlying terms by the ratio of the exchange
-        // rates of the tokens (assets per share), which is 1 for non-vault tokens:
+        // The price limits are expressed in USD terms, i.e. the USD value of token1 per 1 USD of
+        // token0 (1e18 = both sides valued equally), so that they are independent of the decimals
+        // of the tokens and do not need to be updated as vault yield accrues.
+        // The raw price at a tick (token1 base units per token0 base unit) is converted by the
+        // ratio of the USD values of one base unit of each token, where one whole token (`unit`)
+        // is worth `assets` base units of its asset, valued at par (1 USD per `assetUnit`):
         //
-        //   underlyingPrice = rawPrice * (assets1 / unit1) / (assets0 / unit0)
+        //   usdPrice = rawPrice * (assets1 / (unit1 * assetUnit1)) / (assets0 / (unit0 * assetUnit0))
         //
         // NOTE: Both tokens are required to be configured, and vault exchange rates are required
         //       to be within their allowed USD price range, which bounds the effect of a
         //       manipulated `convertToAssets` on this check to the width of that range.
-        ( , uint256 unit0, uint256 assets0, ) =
+        ( address asset0, uint256 unit0, uint256 assets0, ) =
             _getExchangeRate(Currency.unwrap(poolKey.currency0), true);
 
-        ( , uint256 unit1, uint256 assets1, ) =
+        ( address asset1, uint256 unit1, uint256 assets1, ) =
             _getExchangeRate(Currency.unwrap(poolKey.currency1), true);
 
-        uint256 numerator   = assets1 * unit0;
-        uint256 denominator = unit1   * assets0;
-
-        // Underlying ticks are equal to raw ticks, so they can be compared directly and exactly.
-        if (numerator == denominator) {
-            require(tickLower >= tickLimits.tickLowerMin, "UniswapV4Facet/tickLower-too-low");
-            require(tickUpper <= tickLimits.tickUpperMax, "UniswapV4Facet/tickUpper-too-high");
-            return;
-        }
+        uint256 numerator   = assets1 * unit0 * (10 ** IERC20Like(asset0).decimals());
+        uint256 denominator = assets0 * unit1 * (10 ** IERC20Like(asset1).decimals());
 
         // The position's converted prices are rounded in the direction that is most restrictive.
         require(
-            FullMath.mulDiv(_getPriceX96AtTick(tickLower), numerator, denominator) >=
-            _getPriceX96AtTick(tickLimits.tickLowerMin),
-            "UniswapV4Facet/tickLower-too-low"
+            FullMath.mulDiv(
+                FullMath.mulDiv(_getPriceX96AtTick(tickLower), numerator, denominator),
+                1e18,
+                1 << 96
+            ) >= tickLimits.tickLowerMinUsdPrice,
+            "UniswapV4Facet/tickLower-usd-price-too-low"
         );
 
         require(
-            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tickUpper), numerator, denominator) <=
-            _getPriceX96AtTick(tickLimits.tickUpperMax),
-            "UniswapV4Facet/tickUpper-too-high"
+            FullMath.mulDivRoundingUp(
+                FullMath.mulDivRoundingUp(_getPriceX96AtTick(tickUpper), numerator, denominator),
+                1e18,
+                1 << 96
+            ) <= tickLimits.tickUpperMaxUsdPrice,
+            "UniswapV4Facet/tickUpper-usd-price-too-high"
         );
     }
 

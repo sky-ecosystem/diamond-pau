@@ -43,7 +43,7 @@ Both facets are `Facet` implementations with isolated ERC-7201 storage (`VERSION
 | Purpose                   | UniswapV3Facet                                              | UniswapV4Facet                                                                                |
 | ------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | Max slippage (1e18 scale) | `setMaxSlippage(address pool, uint256)`                     | `setMaxSlippage(bytes32 poolId, uint256)`                                                     |
-| Liquidity tick bounds     | `setLiquidityLowerTickBound` / `setLiquidityUpperTickBound` | `setTickLimits(poolId, tickLowerMin, tickUpperMax, maxTickSpacing)` (underlying ticks) — pass all zeros to clear |
-| Token valuation           | —                                                           | `setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear)` — `PEGGED` or `VAULT`, required for every token in mint/increase/swap; `NONE` clears |
+| Liquidity tick bounds     | `setLiquidityLowerTickBound` / `setLiquidityUpperTickBound` | `setTickLimits(poolId, tickLowerMin, tickUpperMax, maxTickSpacing)` — pass all zeros to clear |
+| Token valuation           | —                                                           | `setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear)` — `PEGGED` or `VAULT`, required for every token in mint/increase/swap; pass `token, 0, 0` to clear |
 | Swap tick guard           | `setMaxTickDelta(pool, uint24)`                             | —                                                                                             |
 | TWAP lookback             | `setTWAPSecondsAgo(pool, uint32)`                           | —                                                                                             |
