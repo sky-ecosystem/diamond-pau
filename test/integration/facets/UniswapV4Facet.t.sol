@@ -522,7 +522,7 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
 
         // The exchange rate drops, which is only accepted after reconfiguration.
-        vm.mockCall(vault, abi.encodeWithSignature("convertToAssets(uint256)"), abi.encode(uint256(1.04e6)));
+        _mockExchangeRate(vault, 18, 1.04e6);
 
         skip(1 days);
 
@@ -584,12 +584,36 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.mockCall(vault, abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
 
+        _mockExchangeRate(vault, 6, 1.05e18);
+
         vm.prank(admin);
         controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
 
         skip(365 days);
 
         _assertUsdPriceLimits(vault, 1.05e18, 1.155e18);
+    }
+
+    function test_getUsdPriceLimits_fullPrecisionForLowDecimals() external {
+        // 6 decimal shares over a 6 decimal asset (e.g. skyUSDT), where the assets of one whole
+        // share only have 1 ppm precision. The USD price must be recorded with full precision,
+        // otherwise it moves in steps that jump above the continuously growing max USD price.
+        address vault = _mockVault("vault", _mockToken("asset", 6), 1.023456e6);
+
+        vm.mockCall(vault, abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
+
+        vm.mockCall(vault, abi.encodeWithSignature("convertToAssets(uint256)"), abi.encode(uint256(1.023456e6)));
+
+        vm.mockCall(
+            vault,
+            abi.encodeWithSignature("convertToAssets(uint256)", 1e6 * 1e18),
+            abi.encode(uint256(1.023456999999999999e24))
+        );
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
+
+        _assertUsdPriceLimits(vault, 1.023456999999999999e18, 1.023456999999999999e18);
     }
 
     /**********************************************************************************************/
@@ -614,9 +638,23 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.etch(vault, hex"00");
 
-        vm.mockCall(vault, abi.encodeWithSignature("decimals()"),               abi.encode(uint8(18)));
-        vm.mockCall(vault, abi.encodeWithSignature("asset()"),                  abi.encode(asset));
+        vm.mockCall(vault, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        vm.mockCall(vault, abi.encodeWithSignature("asset()"),    abi.encode(asset));
+
+        _mockExchangeRate(vault, 18, assetsPerShare);
+    }
+
+    // Mocks `convertToAssets` for any amount of shares to return `assetsPerShare`, except for the
+    // amount of shares used by the facet to sample the USD price (1e18 whole shares), which
+    // returns the assets scaled accordingly.
+    function _mockExchangeRate(address vault, uint8 shareDecimals, uint256 assetsPerShare) internal {
         vm.mockCall(vault, abi.encodeWithSignature("convertToAssets(uint256)"), abi.encode(assetsPerShare));
+
+        vm.mockCall(
+            vault,
+            abi.encodeWithSignature("convertToAssets(uint256)", 10 ** shareDecimals * 1e18),
+            abi.encode(assetsPerShare * 1e18)
+        );
     }
 
     function _assertTokenConfig(

@@ -109,6 +109,8 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
     uint256 internal constant _V4_SWAP = 0x10;
 
+    uint256 internal constant _USD_PRICE_SAMPLE_SCALE = 1e18;
+
     /**********************************************************************************************/
     /*** Declarations                                                                           ***/
     /**********************************************************************************************/
@@ -982,9 +984,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         unit = 10 ** IERC20Like(token).decimals();
 
         if (config.kind != TokenKind.VAULT) {
-            // Tokens fail closed when not configured, so that no token is implicitly valued at par.
             require(!strict || config.kind == TokenKind.PEGGED, "UniswapV4Facet/token-not-configured");
-
             return (token, unit, unit, false);
         }
 
@@ -992,36 +992,35 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
         uint256 minUsdPrice = config.refUsdPrice;
         uint256 maxUsdPrice = _getMaxUsdPrice(config);
-
         uint256 usdPrice;
-
         if (strict) {
             assets   = IERC4626Like(token).convertToAssets(unit);
-            usdPrice = _getNormalizedBalance(asset, assets);
-
+            usdPrice = _getVaultUsdPrice(token, asset);
             require(
                 usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice,
                 "UniswapV4Facet/usd-price-out-of-bounds"
             );
-
             return (asset, unit, assets, false);
         }
 
-        bool success;
+        uint256 assetUnit = 10 ** IERC20Like(asset).decimals();
 
-        ( success, assets ) = _tryConvertToAssets(token, unit);
+        // NOTE: Sampled the same way as in `_getVaultUsdPrice`, so that the USD price is compared
+        //       against the range with the same precision as the reference was recorded with.
+        ( bool success, uint256 scaledAssets ) =
+            _tryConvertToAssets(token, unit * _USD_PRICE_SAMPLE_SCALE);
 
-        usdPrice = success ? _getNormalizedBalance(asset, assets) : minUsdPrice;
+        usdPrice = success ? scaledAssets / assetUnit : minUsdPrice;
 
         if (success && usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice) {
-            return (asset, unit, assets, false);
+            return (asset, unit, scaledAssets / _USD_PRICE_SAMPLE_SCALE, false);
         }
 
         uint256 clampedUsdPrice = usdPrice < minUsdPrice
             ? minUsdPrice
             : usdPrice > maxUsdPrice ? maxUsdPrice : usdPrice;
 
-        return (asset, unit, clampedUsdPrice * (10 ** IERC20Like(asset).decimals()) / 1e18, true);
+        return (asset, unit, clampedUsdPrice * assetUnit / 1e18, true);
     }
 
     /// @dev Returns the max allowed USD price of one whole share of a vault, which grows linearly
@@ -1043,15 +1042,20 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
     /// @dev Returns the USD price of one whole share of `vault` (1e18 precision), i.e. its
     ///      exchange rate with the underlying asset valued at par.
+    ///      NOTE: The price is sampled from `_USD_PRICE_SAMPLE_SCALE` whole shares, as the assets
+    ///            of a single whole share only have the precision of the asset decimals. A price
+    ///            that moves in such steps (e.g. 1 ppm for a 6 decimals asset) would jump above the
+    ///            max USD price, which grows continuously from the (rounded down) reference.
     function _getVaultUsdPrice(address vault, address asset)
         internal
         view
         returns (uint256 usdPrice)
     {
-        return _getNormalizedBalance(
-            asset,
-            IERC4626Like(vault).convertToAssets(10 ** IERC20Like(vault).decimals())
-        );
+        // usdPrice = (scaledAssets / assetUnit) * 1e18 / _USD_PRICE_SAMPLE_SCALE
+        return
+            IERC4626Like(vault).convertToAssets(
+                10 ** IERC20Like(vault).decimals() * _USD_PRICE_SAMPLE_SCALE
+            ) / (10 ** IERC20Like(asset).decimals());
     }
 
     /// @dev Returns the raw price at `tick` (token1 base units per token0 base unit) in Q96

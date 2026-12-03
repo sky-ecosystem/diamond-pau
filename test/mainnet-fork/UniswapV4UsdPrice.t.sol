@@ -368,7 +368,7 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         internal
     {
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTokenConfig(token, kind, maxGrowthPerYear);
+        mainnetController.uniswapV4_setTokenConfig(token, uint8(kind), maxGrowthPerYear);
     }
 
     // Configures vault tokens as `VAULT` with the default max growth, and others as `PEGGED`.
@@ -394,8 +394,14 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     }
 
     // USD value of one whole `token` (1e18 precision), at the exchange rate reported by the vault.
+    // NOTE: Vaults are sampled from 1e18 whole shares, the same way as in the facet, so that the
+    //       USD price has full 1e18 precision regardless of the decimals of the asset.
     function _getUsdPrice(address token) internal view returns (uint256) {
-        return _getUsdValue(token, 10 ** IERC20Like(token).decimals());
+        if (!_isVault[token]) return 1e18;
+
+        return
+            IERC4626Like(token).convertToAssets(10 ** IERC20Like(token).decimals() * 1e18) /
+            _getAssetUnit(token);
     }
 
     // Expects mint, increase and swaps in both directions to revert with `reason`.
@@ -635,7 +641,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
     function test_uniswapV4_yieldBearing_vaultCanNotBeConfiguredAsPegged() external {
         vm.expectRevert("UniswapV4Facet/token-is-vault");
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTokenConfig(_vault, IUniswapV4Facet.TokenKind.PEGGED, 0);
+        mainnetController.uniswapV4_setTokenConfig(_vault, uint8(IUniswapV4Facet.TokenKind.PEGGED), 0);
     }
 
     function test_uniswapV4_yieldBearing_setTokenConfigRecordsUsdPrice() external {
@@ -644,14 +650,14 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         _setTokenConfig(_vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
 
         (
-            IUniswapV4Facet.TokenKind kind,
-            address                   asset,
-            uint256                   refUsdPrice,
-            uint256                   refTimestamp,
-            uint256                   maxGrowthPerYear
+            uint8   kind,
+            address asset,
+            uint256 refUsdPrice,
+            uint256 refTimestamp,
+            uint256 maxGrowthPerYear
         ) = mainnetController.uniswapV4_getTokenConfig(_vault);
 
-        assertEq(uint8(kind),      uint8(IUniswapV4Facet.TokenKind.VAULT));
+        assertEq(kind,             uint8(IUniswapV4Facet.TokenKind.VAULT));
         assertEq(asset,            IERC4626Like(_vault).asset());
         assertEq(refUsdPrice,      _getUsdPrice(_vault));
         assertEq(refTimestamp,     block.timestamp);
@@ -745,11 +751,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         skip(1 days);
 
         // The exchange rate did not change, so the growth allowance keeps accumulating.
-        vm.mockCall(
-            _vault,
-            abi.encodeCall(IERC4626Like.convertToAssets, (10 ** IERC20Like(_vault).decimals())),
-            abi.encode(_getAssetsForUsdPrice(_vault, refUsdPrice))
-        );
+        _mockUsdPrice(_vault, refUsdPrice);
 
         assertEq(_getUsdPrice(_vault), refUsdPrice);
 
@@ -944,12 +946,22 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         return usdPrice * _getAssetUnit(vault) / 1e18;
     }
 
-    // Mocks the exchange rate of one whole share of `vault` to be worth `usdPrice` (rounded down).
+    // Mocks the exchange rate of one whole share of `vault` to be worth `usdPrice` (rounded down),
+    // as well as the amount of shares used by the facet to sample the USD price (1e18 whole
+    // shares), which is exact.
     function _mockUsdPrice(address vault, uint256 usdPrice) internal {
+        uint256 unit = 10 ** IERC20Like(vault).decimals();
+
         vm.mockCall(
             vault,
-            abi.encodeCall(IERC4626Like.convertToAssets, (10 ** IERC20Like(vault).decimals())),
+            abi.encodeCall(IERC4626Like.convertToAssets, (unit)),
             abi.encode(_getAssetsForUsdPrice(vault, usdPrice))
+        );
+
+        vm.mockCall(
+            vault,
+            abi.encodeCall(IERC4626Like.convertToAssets, (unit * 1e18)),
+            abi.encode(usdPrice * _getAssetUnit(vault))
         );
     }
 

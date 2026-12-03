@@ -147,8 +147,8 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
     function _setPeggedTokenConfigs(address token0, address token1) internal {
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTokenConfig(token0, IUniswapV4Facet.TokenKind.PEGGED, 0);
-        mainnetController.uniswapV4_setTokenConfig(token1, IUniswapV4Facet.TokenKind.PEGGED, 0);
+        mainnetController.uniswapV4_setTokenConfig(token0, uint8(IUniswapV4Facet.TokenKind.PEGGED), 0);
+        mainnetController.uniswapV4_setTokenConfig(token1, uint8(IUniswapV4Facet.TokenKind.PEGGED), 0);
 
         vm.stopPrank();
     }
