@@ -151,6 +151,8 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     {
         require(poolId != bytes32(0), "UniswapV4Facet/zero-pool-id");
 
+        require(maxSlippage <= 1e18, "UniswapV4Facet/invalid-max-slippage");
+
         emit UniswapV4MaxSlippageSet(poolId, _getFacetStorage().maxSlippages[poolId] = maxSlippage);
     }
 
@@ -205,8 +207,10 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         uint256 refUsdPrice;
 
         if (kind == TokenKind.VAULT) {
-            // NOTE: Bounds the max USD price calculation against overflows.
-            require(maxGrowthPerYear <= 1e18, "UniswapV4Facet/invalid-max-growth");
+            require(
+                maxGrowthPerYear > 0 && maxGrowthPerYear <= 1e18,
+                "UniswapV4Facet/invalid-max-growth"
+            );
 
             asset = IERC4626Like(token).asset();
 

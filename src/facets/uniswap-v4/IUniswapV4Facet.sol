@@ -281,7 +281,8 @@ interface IUniswapV4Facet is IFacet {
      * @param  token            Address of the token.
      * @param  kind             How the token is valued in USD terms.
      * @param  maxGrowthPerYear Maximum relative growth of the USD price of a vault share per year
-     *                          (1e18 = 100%). Must be zero for non-vault tokens.
+     *                          (1e18 = 100%). Must be non-zero and at most 1e18 for vault tokens,
+     *                          and zero for non-vault tokens.
      */
     function setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear) external;
 

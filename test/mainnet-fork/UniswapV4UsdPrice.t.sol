@@ -863,28 +863,6 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         _assertDecreaseChargedAtUsdPrices(tokenId, _getClampedUsdPrice(_token0), _getClampedUsdPrice(_token1));
     }
 
-    function test_uniswapV4_yieldBearing_zeroMaxGrowth() external {
-        int24 tickLower = _getLowestValidTickLower();
-        int24 tickUpper = _getHighestValidTickUpper();
-
-        uint256 tokenId = _mint(tickLower, tickUpper);
-
-        _setMaxSlippage(0.99e18);
-
-        _setTokenConfig(_vault, IUniswapV4Facet.TokenKind.VAULT, 0);
-
-        skip(1 hours);
-
-        // Any yield accrued since the configuration is rejected.
-        assertGt(_getUsdPrice(_vault), _getRefUsdPrice(_vault));
-
-        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/usd-price-out-of-bounds");
-
-        _setTokenConfig(_vault, IUniswapV4Facet.TokenKind.VAULT, 0);
-
-        _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
-    }
-
     function test_uniswapV4_yieldBearing_convertToAssetsReverts() external {
         int24 tickLower = _getLowestValidTickLower();
         int24 tickUpper = _getHighestValidTickUpper();

@@ -259,6 +259,20 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         controller.setMaxSlippage(bytes32(0), 0.98e18);
     }
 
+    function test_setMaxSlippage_invalidMaxSlippage() external {
+        vm.expectRevert("UniswapV4Facet/invalid-max-slippage");
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 1e18 + 1);
+
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 1e18); // No slippage is allowed
+
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 0); // Unsetting is allowed
+
+        assertEq(controller.getMaxSlippage(_POOL_ID), 0);
+    }
+
     function test_setMaxSlippage() external {
         vm.expectEmit(address(controller));
         emit IUniswapV4Facet.UniswapV4MaxSlippageSet(_POOL_ID, 0.98e18);
@@ -436,8 +450,12 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         vm.prank(admin);
         controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 1e18); // 100% is allowed
 
+        vm.expectRevert("UniswapV4Facet/invalid-max-growth");
         vm.prank(admin);
-        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0); // Zero is allowed
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0); // Zero vault growth
+
+        vm.prank(admin);
+        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 1); // Min is allowed
     }
 
     function test_setTokenConfig_nestedVault() external {
@@ -588,17 +606,6 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         skip(365 days);
 
         _assertUsdPriceLimits(vault, 1.05e18, 1.26e18);  // Linear, not compounded
-    }
-
-    function test_getUsdPriceLimits_zeroGrowth() external {
-        address vault = _mockVault("vault", _mockToken("asset", 6), 1.05e6);
-
-        vm.prank(admin);
-        controller.setTokenConfig(vault, IUniswapV4Facet.TokenKind.VAULT, 0);
-
-        skip(10 * 365 days);
-
-        _assertUsdPriceLimits(vault, 1.05e18, 1.05e18);
     }
 
     function test_getUsdPriceLimits_decimals() external {
