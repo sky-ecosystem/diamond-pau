@@ -128,7 +128,7 @@ For `VAULT` tokens, the current USD price is recorded as a reference when the to
 [refUsdPrice, refUsdPrice * (1 + maxGrowthPerYear * elapsed / 365 days)]
 ```
 
-where `elapsed` is the time since the reference was recorded. Every mint, increase or swap moves the reference up to the current USD price, so the allowed range stays narrow (bounded by the time since the token was last used), while the cumulative growth is bounded by `maxGrowthPerYear` no matter how often the reference is moved. The reference never moves down: a USD price below it (e.g. a vault loss) blocks minting, increasing and swapping until the token is reconfigured. The current range can be read with `getUsdPriceLimits`.
+where `elapsed` is the time since the reference was recorded. Every mint, increase or swap moves the reference up to the current USD price, so the allowed range stays narrow (bounded by the time since the token was last used), while the cumulative growth is bounded no matter how often the reference is moved. As the growth allowance applies on top of the moved reference, it compounds, so the cumulative growth is bounded by `exp(maxGrowthPerYear)` per year rather than `1 + maxGrowthPerYear` (e.g. ~10.52% instead of 10%, or ~22.14% instead of 20%). The reference never moves down: a USD price below it (e.g. a vault loss) blocks minting, increasing and swapping until the token is reconfigured. The current range can be read with `getUsdPriceLimits`.
 
 Decreasing positions never requires a token config, so withdrawals are not blocked: tokens that are not configured are valued at par, and vault USD prices are clamped to the allowed range (or valued at the reference if `convertToAssets` reverts) for the aggregate withdraw rate limit.
 

@@ -703,8 +703,9 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     /// @dev Moves the reference USD price of a vault token up to its current USD price, which is
     ///      required to be within the allowed range. As the max USD price grows with the time
     ///      elapsed since the reference was recorded, re-anchoring keeps the allowed range narrow
-    ///      (i.e. bounded by the time since the token was last used), while the cumulative growth
-    ///      of the reference is bounded by `maxGrowthPerYear`, no matter how often it is moved.
+    ///      (i.e. bounded by the time since the token was last used). As every move resets the
+    ///      growth allowance on top of the moved reference, the cumulative growth compounds, and is
+    ///      bounded by `exp(maxGrowthPerYear)` per year, no matter how often the reference is moved.
     ///      The reference never moves down, as that would allow the USD price to be walked down
     ///      step by step.
     function _syncRefUsdPrice(address token) internal {

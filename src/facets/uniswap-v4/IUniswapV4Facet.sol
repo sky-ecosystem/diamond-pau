@@ -272,9 +272,11 @@ interface IUniswapV4Facet is IFacet {
      *
      *         where `elapsed` is the time since the reference was recorded. The reference only
      *         moves up, to the current USD price, every time the vault token is used to mint,
-     *         increase or swap, so the cumulative growth is always bounded by `maxGrowthPerYear`,
-     *         and the width of the range by the time since the token was last used. A USD price
-     *         below the reference is never accepted, and requires the token to be reconfigured.
+     *         increase or swap, so the width of the range is bounded by the time since the token
+     *         was last used. As the growth allowance applies to the moved reference, it compounds,
+     *         so the cumulative growth is bounded by `exp(maxGrowthPerYear)` per year rather than
+     *         `1 + maxGrowthPerYear` (e.g. ~10.52% instead of 10%). A USD price below the
+     *         reference is never accepted, and requires the token to be reconfigured.
      *         Only vaults with a non-decreasing exchange rate are supported.
      * @param  token            Address of the token.
      * @param  kind             How the token is valued in USD terms.
