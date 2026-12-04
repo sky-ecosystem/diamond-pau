@@ -206,19 +206,10 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     /*** USD value helper functions                                                             ***/
     /**********************************************************************************************/
 
-    // USD value of `amount` of `token` (1e18 precision).
+    // USD value of `amount` of `token` (1e18 precision), at the USD price of one whole `token`
+    // (same as in the facet).
     function _getUsdValue(address token, uint256 amount) internal view returns (uint256) {
-        if (!_isVault[token]) return _toNormalizedAmount(token, amount);
-
-        return _toNormalizedAmount(
-            IERC4626Like(token).asset(),
-            IERC4626Like(token).convertToAssets(amount)
-        );
-    }
-
-    // Underlying asset base units per one whole `token` (one whole `token` itself if not a vault).
-    function _getAssetsPerUnit(address token, uint256 unit) internal view returns (uint256) {
-        return _isVault[token] ? IERC4626Like(token).convertToAssets(unit) : unit;
+        return FullMath.mulDiv(amount, _getUsdPrice(token), 10 ** IERC20Like(token).decimals());
     }
 
     function _getAssetUnit(address token) internal view returns (uint256) {
@@ -231,18 +222,11 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         return FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
     }
 
-    // Ratio by which raw prices are scaled into underlying prices.
-    function _getUnderlyingRatio() internal view returns (uint256 numerator, uint256 denominator) {
-        numerator   = _getAssetsPerUnit(_token1, _unit1) * _unit0;
-        denominator = _unit1 * _getAssetsPerUnit(_token0, _unit0);
-    }
-
-    // Ratio by which raw prices are scaled into USD prices (same as in the facet).
+    // Ratio by which raw prices are scaled into USD prices, i.e. the ratio of the USD values of
+    // one base unit of each token (same as in the facet).
     function _getUsdRatio() internal view returns (uint256 numerator, uint256 denominator) {
-        ( numerator, denominator ) = _getUnderlyingRatio();
-
-        numerator   *= _getAssetUnit(_token0);
-        denominator *= _getAssetUnit(_token1);
+        numerator   = _getUsdPrice(_token1) * _unit0;
+        denominator = _getUsdPrice(_token0) * _unit1;
     }
 
     // USD price (1e18 precision) at a raw `tick`, rounded the same way as in the facet.
@@ -929,16 +913,16 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
     }
 
     function test_uniswapV4_yieldBearing_manipulatedRateRejected() external {
-        ( uint256 numeratorBefore, uint256 denominatorBefore ) = _getUnderlyingRatio();
+        ( uint256 numeratorBefore, uint256 denominatorBefore ) = _getUsdRatio();
 
         // The vault rate is manipulated to double.
         _mockUsdPrice(_vault, _getUsdPrice(_vault) * 2);
 
         // NOTE: The manipulation can also affect the rate of the other token (e.g. sUSDC is priced
         //       via sUSDS), so the expected shift of the valid raw tick range is derived from the
-        //       change of the ratio of the exchange rates: ~6931 ticks if only one token is
+        //       change of the ratio of the USD prices: ~6931 ticks if only one token is
         //       affected, ~0 if both are affected equally.
-        ( uint256 numeratorAfter, uint256 denominatorAfter ) = _getUnderlyingRatio();
+        ( uint256 numeratorAfter, uint256 denominatorAfter ) = _getUsdRatio();
 
         int24 expectedShift = TickMath.getTickAtSqrtPrice(
             uint160(
@@ -1046,11 +1030,14 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
             1e12
         );
 
-        // ...which differs from 99.9% of `amountIn` in token terms.
-        assertNotEq(
-            _toNormalizedAmount(tokenOut, amountOutMin),
-            _toNormalizedAmount(tokenIn, amountIn) * 0.999e18 / 1e18
-        );
+        // ...which differs from 99.9% of `amountIn` in token terms, unless both tokens have the
+        // same USD price (e.g. sUSDS and sUSDC, which share the exchange rate of sUSDS).
+        if (_getUsdPrice(tokenIn) != _getUsdPrice(tokenOut)) {
+            assertNotEq(
+                _toNormalizedAmount(tokenOut, amountOutMin),
+                _toNormalizedAmount(tokenIn, amountIn) * 0.999e18 / 1e18
+            );
+        }
 
         vm.expectRevert("UniswapV4Facet/amountOutMin-too-low");
         vm.prank(allocator);

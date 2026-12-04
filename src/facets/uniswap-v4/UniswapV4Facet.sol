@@ -710,7 +710,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     function _syncRefUsdPrice(address token) internal {
         TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
 
-        // NOTE: Tokens that are not configured are rejected by `_getExchangeRate`.
+        // NOTE: Tokens that are not configured are rejected by `_getUsdPrice`.
         if (config.kind != TokenKind.VAULT) return;
 
         uint256 usdPrice    = _getVaultUsdPrice(token, config.asset);
@@ -765,21 +765,21 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         // of the tokens and do not need to be updated as vault yield accrues.
         // The raw price at a tick (token1 base units per token0 base unit) is converted by the
         // ratio of the USD values of one base unit of each token, where one whole token (`unit`)
-        // is worth `assets` base units of its asset, valued at par (1 USD per `assetUnit`):
+        // is worth `usdPrice`:
         //
-        //   usdPrice = rawPrice * (assets1 / (unit1 * assetUnit1)) / (assets0 / (unit0 * assetUnit0))
+        //   usdPrice = rawPrice * (usdPrice1 / unit1) / (usdPrice0 / unit0)
         //
-        // NOTE: Both tokens are required to be configured, and vault exchange rates are required
-        //       to be within their allowed USD price range, which bounds the effect of a
-        //       manipulated `convertToAssets` on this check to the width of that range.
-        ( address asset0, uint256 unit0, uint256 assets0, ) =
-            _getExchangeRate(Currency.unwrap(poolKey.currency0), true);
+        // NOTE: Both tokens are required to be configured, and vault USD prices are required to be
+        //       within their allowed range, which bounds the effect of a manipulated
+        //       `convertToAssets` on this check to the width of that range.
+        ( uint256 unit0, uint256 usdPrice0 ) =
+            _getUsdPrice(Currency.unwrap(poolKey.currency0), true);
 
-        ( address asset1, uint256 unit1, uint256 assets1, ) =
-            _getExchangeRate(Currency.unwrap(poolKey.currency1), true);
+        ( uint256 unit1, uint256 usdPrice1 ) =
+            _getUsdPrice(Currency.unwrap(poolKey.currency1), true);
 
-        uint256 numerator   = assets1 * unit0 * (10 ** IERC20Like(asset0).decimals());
-        uint256 denominator = assets0 * unit1 * (10 ** IERC20Like(asset1).decimals());
+        uint256 numerator   = usdPrice1 * unit0;
+        uint256 denominator = usdPrice0 * unit1;
 
         // The position's converted prices are rounded in the direction that is most restrictive.
         require(
@@ -968,71 +968,55 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         );
     }
 
-    function _getNormalizedBalance(address token, uint256 balance)
-        internal
-        view
-        returns (uint256 normalizedBalance)
-    {
-        return balance * 1e18 / (10 ** IERC20Like(token).decimals());
-    }
-
-    /// @dev Returns the exchange rate of `token` as the amount of `asset` (in base units) that one
-    ///      whole `token` (`unit`) is worth. Non-vault tokens are their own asset, at a 1:1 rate.
-    ///      For vaults, the USD price of one whole share (i.e. the exchange rate, normalized to
-    ///      1e18 precision, with the underlying asset valued at par) is validated against the
+    /// @dev Returns the USD price of one whole `token` (`unit`) with 1e18 precision. Non-vault
+    ///      tokens are valued at par. For vaults, the USD price of one whole share (i.e. the
+    ///      exchange rate, with the underlying asset valued at par) is validated against the
     ///      allowed USD price range of the vault:
     ///      - If `strict`, the token must be configured and the USD price must be within the range.
-    ///      - Otherwise, tokens that are not configured are valued at par, the USD price is clamped
-    ///        to the range (using the reference USD price if the exchange rate can not be queried),
-    ///        and `clamped` is true if the returned exchange rate differs from the one reported by
-    ///        the vault.
-    function _getExchangeRate(address token, bool strict)
+    ///      - Otherwise, tokens that are not configured are valued at par, and the USD price is
+    ///        clamped to the range (using the reference USD price if the exchange rate can not be
+    ///        queried).
+    function _getUsdPrice(address token, bool strict)
         internal
         view
-        returns (address asset, uint256 unit, uint256 assets, bool clamped)
+        returns (uint256 unit, uint256 usdPrice)
     {
         TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
 
         unit = 10 ** IERC20Like(token).decimals();
 
         if (config.kind != TokenKind.VAULT) {
+            // Tokens fail closed when not configured, so that no token is implicitly valued at par.
             require(!strict || config.kind == TokenKind.PEGGED, "UniswapV4Facet/token-not-configured");
-            return (token, unit, unit, false);
+
+            return (unit, 1e18);
         }
 
-        asset = config.asset;
+        address asset = config.asset;
 
         uint256 minUsdPrice = config.refUsdPrice;
         uint256 maxUsdPrice = _getMaxUsdPrice(config);
-        uint256 usdPrice;
+
         if (strict) {
-            assets   = IERC4626Like(token).convertToAssets(unit);
             usdPrice = _getVaultUsdPrice(token, asset);
+
             require(
                 usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice,
                 "UniswapV4Facet/usd-price-out-of-bounds"
             );
-            return (asset, unit, assets, false);
-        }
 
-        uint256 assetUnit = 10 ** IERC20Like(asset).decimals();
+            return (unit, usdPrice);
+        }
 
         // NOTE: Sampled the same way as in `_getVaultUsdPrice`, so that the USD price is compared
         //       against the range with the same precision as the reference was recorded with.
         ( bool success, uint256 scaledAssets ) =
             _tryConvertToAssets(token, unit * _USD_PRICE_SAMPLE_SCALE);
 
-        usdPrice = success ? scaledAssets / assetUnit : minUsdPrice;
+        usdPrice = success ? scaledAssets / (10 ** IERC20Like(asset).decimals()) : minUsdPrice;
 
-        if (success && usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice) {
-            return (asset, unit, scaledAssets / _USD_PRICE_SAMPLE_SCALE, false);
-        }
-
-        uint256 clampedUsdPrice = usdPrice < minUsdPrice
-            ? minUsdPrice
-            : usdPrice > maxUsdPrice ? maxUsdPrice : usdPrice;
-
-        return (asset, unit, clampedUsdPrice * assetUnit / 1e18, true);
+        if (usdPrice < minUsdPrice) return (unit, minUsdPrice);
+        if (usdPrice > maxUsdPrice) return (unit, maxUsdPrice);
     }
 
     /// @dev Returns the max allowed USD price of one whole share of a vault, which grows linearly
@@ -1080,24 +1064,15 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
     /// @dev Returns the USD value of `amount` of `token` with 1e18 precision, under the assumption
     ///      that `token` is either a USD-pegged token, or an ERC4626 vault with a USD-pegged
-    ///      underlying asset. See `_getExchangeRate` for the meaning of `strict`.
+    ///      underlying asset. See `_getUsdPrice` for the meaning of `strict`.
     function _getUsdValue(address token, uint256 amount, bool strict)
         internal
         view
         returns (uint256 usdValue)
     {
-        ( address asset, uint256 unit, uint256 assets, bool clamped ) =
-            _getExchangeRate(token, strict);
+        ( uint256 unit, uint256 usdPrice ) = _getUsdPrice(token, strict);
 
-        if (asset == token) return _getNormalizedBalance(token, amount);
-
-        // Use the exact conversion of the vault, unless the exchange rate was clamped.
-        return _getNormalizedBalance(
-            asset,
-            clamped
-                ? FullMath.mulDiv(amount, assets, unit)
-                : IERC4626Like(token).convertToAssets(amount)
-        );
+        return FullMath.mulDiv(amount, usdPrice, unit);
     }
 
     /// @dev Returns whether `token` behaves like an ERC4626 vault, by probing `convertToAssets`.
