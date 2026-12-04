@@ -274,6 +274,25 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
     }
 
     /**********************************************************************************************/
+    /*** ERC-7201 storage location Tests                                                                 ***/
+    /**********************************************************************************************/
+
+    function test_facetStorageLocation() external {
+        bytes32 location = keccak256(
+            abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v2")) - 1)
+        ) & ~bytes32(uint256(0xff));
+
+        assertEq(location, 0xb1648ee3811ece48155ac3b52c4a65753ce7c5511a1f991349e908df7d7cc700);
+
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 0.98e18);
+        assertEq(
+            uint256(vm.load(address(controller), keccak256(abi.encode(_POOL_ID, location)))),
+            0.98e18
+        );
+    }
+
+    /**********************************************************************************************/
     /*** setTickLimits Tests                                                                    ***/
     /**********************************************************************************************/
 

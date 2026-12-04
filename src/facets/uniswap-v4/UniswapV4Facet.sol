@@ -79,16 +79,16 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     /*** Facet Storage Domain                                                                   ***/
     /**********************************************************************************************/
 
-    /// @custom:storage-location erc7201:sky.pau.storage.UniswapV4Facet.v1
+    /// @custom:storage-location erc7201:sky.pau.storage.UniswapV4Facet.v2
     struct FacetStorage {
-        mapping (bytes32 poolId => uint256     maxSlippage) maxSlippages;  // 1e18 precision
+        mapping (bytes32 poolId => uint256     maxSlippage) maxSlippages; // 1e18 precision
         mapping (bytes32 poolId => TickLimits  limits)      tickLimits;
         mapping (address token  => TokenConfig config)      tokenConfigs;
     }
 
-    // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v1")) - 1)) & ~bytes32(uint256(0xff))
+    // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v2")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 internal constant FACET_STORAGE_LOCATION =
-        0x2ce6552ef43d5442d5a2e9633c16b55e669383de0d79e2922fe0aaf476410200;
+        0xb1648ee3811ece48155ac3b52c4a65753ce7c5511a1f991349e908df7d7cc700;
 
     function _getFacetStorage() internal pure returns (FacetStorage storage $) {
         assembly {
@@ -105,7 +105,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     bytes32 internal constant _LIMIT_WITHDRAW = keccak256("LIMIT_UNISWAP_V4_WITHDRAW");
 
     /// @inheritdoc IFacet
-    string public constant override VERSION = "1.0.0";
+    string public constant override VERSION = "2.0.0";
 
     uint256 internal constant _V4_SWAP = 0x10;
 

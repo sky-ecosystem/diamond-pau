@@ -2,7 +2,7 @@
 
 Functional differences between `UniswapV3Facet` and `UniswapV4Facet` as invoked by the `Controller`. Focused on protocol accounting, rate limits, slippage, ownership, and governance.
 
-Both facets are `Facet` implementations with isolated ERC-7201 storage (`VERSION = "1.0.0"`). Allocator functions require `ALLOCATOR_ROLE`; admin setters require `DEFAULT_ADMIN_ROLE`.
+Both facets are `Facet` implementations with isolated ERC-7201 storage (UniswapV3Facet `VERSION = "1.0.0"`, UniswapV4Facet `VERSION = "2.0.0"`). Allocator functions require `ALLOCATOR_ROLE`; admin setters require `DEFAULT_ADMIN_ROLE`.
 
 ---
 
