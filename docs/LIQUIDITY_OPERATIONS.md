@@ -109,12 +109,50 @@ Uniswap V4 operations use several rate limit keys per pool:
 
 Uniswap V4 operations use different slippage models depending on the operation:
 
-- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the caller-supplied `amountOutMin`, normalized to 18 decimals, is no less than the normalized `amountIn` scaled by `maxSlippage`. This relies on the 1:1 equal-value assumption between the pool's tokens.
-- **`mintPosition`, `increasePosition`, `decreasePosition`:** Do not check `maxSlippage`. They rely on caller-supplied `amount0Max` / `amount1Max` (mint and increase) or `amount0Min` / `amount1Min` (decrease) as boundaries enforced by the position manager, together with the per-pool tick limits (`tickLowerMin`, `tickUpperMax`, `maxTickSpacing`) on `mintPosition` and `increasePosition`.
+- **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the USD value of the caller-supplied `amountOutMin` is no less than the USD value of `amountIn` scaled by `maxSlippage` (see [Token Valuation](#token-valuation)). This relies on the 1:1 equal-value assumption between the pool's tokens (or their underlying assets).
+- **`mintPosition`, `increasePosition`, `decreasePosition`:** Do not check `maxSlippage`. They rely on caller-supplied `amount0Max` / `amount1Max` (mint and increase) or `amount0Min` / `amount1Min` (decrease) as boundaries enforced by the position manager, together with the per-pool tick limits (`tickLowerMinUsdPrice`, `tickUpperMaxUsdPrice`, `maxTickSpacing`) on `mintPosition` and `increasePosition`.
+
+### Token Valuation
+
+Every token of a pool must be configured via `setTokenConfig` before it can be used to mint, increase or swap, so that no token is ever implicitly valued at par:
+
+- **`PEGGED`:** USD-pegged token (e.g. USDC, USDT, USDS), where one whole token is valued at 1 USD.
+- **`VAULT`:** ERC4626 vault with a USD-pegged underlying asset (e.g. sUSDS, skyUSDT), where one whole share is valued at its exchange rate (`convertToAssets`), with the asset valued at par.
+- **`NONE`:** Not configured (default). Minting, increasing and swapping revert.
+
+USD values are used for the aggregate deposit and withdraw rate limits, the swap `maxSlippage` check and the tick limits. They are derived from the USD price of one whole token (`unit`), with 1e18 precision.
+
+For `VAULT` tokens, the current USD price is recorded as a reference when the token is configured, and the USD price is then required to be within:
+
+```
+[refUsdPrice, refUsdPrice * (1 + maxGrowthPerYear * elapsed / 365 days)]
+```
+
+where `elapsed` is the time since the reference was recorded. Every mint, increase or swap moves the reference up to the current USD price, so the allowed range stays narrow (bounded by the time since the token was last used), while the cumulative growth is bounded no matter how often the reference is moved. As the growth allowance applies on top of the moved reference, it compounds, so the cumulative growth is bounded by `exp(maxGrowthPerYear)` per year rather than `1 + maxGrowthPerYear` (e.g. ~10.52% instead of 10%, or ~22.14% instead of 20%). The reference never moves down: a USD price below it (e.g. a vault loss) blocks minting, increasing and swapping until the token is reconfigured. The current range can be read with `getUsdPriceLimits`.
+
+Decreasing positions never requires a token config, so withdrawals are not blocked: tokens that are not configured are valued at par, and vault USD prices are clamped to the allowed range (or valued at the reference if `convertToAssets` reverts) for the aggregate withdraw rate limit.
+
+### Tick Limits
+
+Tick limits are configured per pool via `setTickLimits(poolId, tickLowerMinUsdPrice, tickUpperMaxUsdPrice, maxTickSpacing)`:
+
+- **`tickLowerMinUsdPrice` / `tickUpperMaxUsdPrice`:** Min USD price at the lower tick and max USD price at the upper tick of a position (1e18 precision), i.e. the USD value of token1 per 1 USD of token0, where `1e18` is the peg (e.g. `0.99e18` and `1.01e18` for 1% around the peg).
+- **`maxTickSpacing`:** Max width of a position (`tickUpper - tickLower`) in raw pool ticks.
+
+The raw price at each tick of a position (token1 base units per token0 base unit) is converted into USD terms by the ratio of the USD values of one base unit of each token, using the USD price of one whole token of each side (see [Token Valuation](#token-valuation)):
+
+```
+tickUsdPrice = rawPrice * (usdPrice1 / unit1) / (usdPrice0 / unit0)
+```
+
+The converted price is rounded down at the lower tick and up at the upper tick, i.e. in the most restrictive direction. This makes the limits independent of token decimals, and they do not need to be updated as vault yield accrues. As the conversion scales all prices of a pool by the same factor, `maxTickSpacing` bounds the width of a position equally in USD terms.
+
+Passing all zeros clears the limits, which disables `mintPosition` and `increasePosition`. Position ticks are re-checked against the current limits on every `increasePosition`.
 
 ### Requirements
 
-- Onboarded pools should be limited to those with 1:1 stablecoin pairs.
+- Onboarded pools should be limited to pairs of USD-pegged tokens and/or ERC4626 vaults over USD-pegged assets.
+- Every token of a pool must be configured via `setTokenConfig` for `mintPosition`, `increasePosition` and `swap`
 - Tick limits must be configured for `mintPosition` and `increasePosition`
 - `maxSlippage` must be configured per pool for `swap`
 - Only hookless pools can be onboarded. Rate limit decreases are calculated from token balance differences before and after pool interactions, and empty `hookData` is passed. Pool hooks (if present) could manipulate token balances during the call to bypass the rate limit decrease.
