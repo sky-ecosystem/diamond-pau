@@ -420,7 +420,7 @@ contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase
         deal(address(token0), address(almProxy), amountIn);
 
         vm.startPrank(allocator);
-        vm.expectRevert("UniswapV3Facet/min-amount-out-too-low");
+        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
         foreignController.uniswapV3_swap(_getPool(), address(token0), amountIn, 1, 200);
         vm.stopPrank();
     }
@@ -455,7 +455,7 @@ contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase
         deal(address(token1), address(almProxy), amountIn);
 
         vm.startPrank(allocator);
-        vm.expectRevert("UniswapV3Facet/min-amount-out-too-low");
+        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
         foreignController.uniswapV3_swap(_getPool(), address(token1), amountIn, 1, 1000);
         vm.stopPrank();
     }

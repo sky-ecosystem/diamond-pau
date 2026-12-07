@@ -874,7 +874,7 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
         return UNISWAP_V3_DAI_USDC_POOL;
     }
 
-    function test_swapUniswapV3_minAmountOutTooLow_daiToUsdcBoundary() public {
+    function test_swapUniswapV3_minAmountBelowBound_daiToUsdcBoundary() public {
         uint256 amountIn  = 1_000_000e18;
         uint256 threshold = 999_000e6;
 
@@ -882,7 +882,7 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
 
         _mockSwapResult(address(usdc), amountIn, threshold - 1);
 
-        vm.expectRevert("UniswapV3Facet/min-amount-out-too-low");
+        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
         _swap(address(dai), amountIn, 1);
 
         _mockSwapResult(address(usdc), amountIn, threshold);
@@ -890,7 +890,7 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
         _swap(address(dai), amountIn, 1);
     }
 
-    function test_swapUniswapV3_minAmountOutTooLow_usdcToDaiBoundary() public {
+    function test_swapUniswapV3_minAmountBelowBound_usdcToDaiBoundary() public {
         uint256 amountIn  = 1_000_000e6;
         uint256 threshold = 999_000e18;
 
@@ -898,7 +898,7 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
 
         _mockSwapResult(address(dai), amountIn, threshold - 1);
 
-        vm.expectRevert("UniswapV3Facet/min-amount-out-too-low");
+        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
         _swap(address(usdc), amountIn, 1);
 
         _mockSwapResult(address(dai), amountIn, threshold);
@@ -906,15 +906,15 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
         _swap(address(usdc), amountIn, 1);
     }
 
-    function test_swapUniswapV3_minAmountOutTooLow_roundsDownBoundary() public {
+    function test_swapUniswapV3_minAmountBelowBound_roundsDownBoundary() public {
         uint256 amountIn  = 123_456.789123456789123456e18;
-        uint256 threshold = 123_333.332334e6;
+        uint256 threshold = 123_333.332333e6;
 
         deal(address(dai), address(almProxy), amountIn);
 
         _mockSwapResult(address(usdc), amountIn, threshold - 1);
 
-        vm.expectRevert("UniswapV3Facet/min-amount-out-too-low");
+        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
         _swap(address(dai), amountIn, 1);
 
         _mockSwapResult(address(usdc), amountIn, threshold);
@@ -922,7 +922,7 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
         _swap(address(dai), amountIn, 1);
     }
 
-    function test_swapUniswapV3_minAmountOutTooLow_partialFillBoundary() public {
+    function test_swapUniswapV3_minAmountBelowBound_partialFillBoundary() public {
         uint256 amountIn    = 1_000_000e18;
         uint256 amountSpent = 500_000e18;
         uint256 threshold   = 499_500e6;
@@ -931,7 +931,7 @@ contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_Mock
 
         _mockSwapResult(address(usdc), amountSpent, threshold - 1);
 
-        vm.expectRevert("UniswapV3Facet/min-amount-out-too-low");
+        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
         _swap(address(dai), amountIn, 1);
 
         _mockSwapResult(address(usdc), amountSpent, threshold);

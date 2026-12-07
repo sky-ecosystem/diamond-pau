@@ -329,25 +329,30 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
 
         uint256 startingBalance = IERC20Like(tokenIn).balanceOf(proxy);
 
-        amountOut = _swap({
-            pool         : pool,
-            tokenIn      : tokenIn,
-            amountIn     : amountIn,
-            minAmountOut : minAmountOut,
-            tickDelta    : tickDelta
-        });
+        uint256 amountSpent;
 
-        require(amountOut >= minAmountOut, "UniswapV3Facet/min-amount-out-not-met");
+        {
+            address tokenOut;
 
-        uint256 amountSpent = startingBalance - IERC20Like(tokenIn).balanceOf(proxy);
+            ( amountOut, tokenOut ) = _swap({
+                pool         : pool,
+                tokenIn      : tokenIn,
+                amountIn     : amountIn,
+                minAmountOut : minAmountOut,
+                tickDelta    : tickDelta
+            });
 
-        _validateSwapAmountOut({
-            pool        : pool,
-            tokenIn     : tokenIn,
-            amountSpent : amountSpent,
-            amountOut   : amountOut,
-            maxSlippage : maxSlippage
-        });
+            require(amountOut >= minAmountOut, "UniswapV3Facet/min-amount-out-not-met");
+
+            amountSpent = startingBalance - IERC20Like(tokenIn).balanceOf(proxy);
+
+            _validateMinAmount({
+                minAmount      : amountOut,
+                expectedAmount : amountSpent * 10 ** IERC20Like(tokenOut).decimals()
+                    / 10 ** IERC20Like(tokenIn).decimals(),
+                maxSlippage    : maxSlippage
+            });
+        }
 
         // Clear approvals of dust.
         _approve(tokenIn, router, 0);
@@ -574,13 +579,12 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         uint24  tickDelta
     )
         internal
-        returns (uint256 amountOut)
+        returns (uint256 amountOut, address tokenOut)
     {
-        (
-            address tokenOut,
-            uint160 sqrtPriceLimitX96,
-            uint24  fee
-        ) = _getPoolData(pool, tokenIn, tickDelta);
+        uint160 sqrtPriceLimitX96;
+        uint24  fee;
+
+        ( tokenOut, sqrtPriceLimitX96, fee ) = _getPoolData(pool, tokenIn, tickDelta);
 
         bytes memory callData = _getSwapCallData({
             tokenIn           : tokenIn,
@@ -597,7 +601,7 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
 
         IALMProxy(proxy).doCall(router, callData);
 
-        return IERC20Like(tokenOut).balanceOf(proxy) - startingBalance;
+        amountOut = IERC20Like(tokenOut).balanceOf(proxy) - startingBalance;
     }
 
     function _getSwapCallData(
@@ -647,28 +651,6 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         sqrtPriceLimitX96 = TickMath.getSqrtRatioAtTick(limitTick);
 
         fee = IUniswapV3PoolLike(pool).fee();
-    }
-
-    function _validateSwapAmountOut(
-        address pool,
-        address tokenIn,
-        uint256 amountSpent,
-        uint256 amountOut,
-        uint256 maxSlippage
-    )
-        internal
-        view
-    {
-        address token0   = IUniswapV3PoolLike(pool).token0();
-        address tokenOut = tokenIn == token0 ? IUniswapV3PoolLike(pool).token1() : token0;
-
-        uint256 minAmountOutThreshold = FullMath.mulDiv(
-            amountSpent * 10 ** IERC20Like(tokenOut).decimals(),
-            maxSlippage,
-            10 ** IERC20Like(tokenIn).decimals() * 1e18
-        );
-
-        require(amountOut >= minAmountOutThreshold, "UniswapV3Facet/min-amount-out-too-low");
     }
 
     function _max(int24 a, int24 b) internal pure returns (int24) {

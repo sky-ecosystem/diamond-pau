@@ -121,10 +121,15 @@ require(maxSlippage != 0, "UniswapV3Facet/max-slippage-not-set");
 require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
 ```
 
-`UniswapV3Facet` swaps also bound the realized output against a 1:1 rate between the pool tokens, adjusted for decimals:
+`UniswapV3Facet` swaps also bound the realized output against a 1:1 rate between the pool tokens, adjusted for decimals, through the same `_validateMinAmount` check that bounds add-liquidity minimums. It reverts with `UniswapV3Facet/min-amount-below-bound`:
 
 ```solidity
-require(amountOut >= minAmountOutThreshold, "UniswapV3Facet/min-amount-out-too-low");
+_validateMinAmount({
+    minAmount      : amountOut,
+    expectedAmount : amountSpent * 10 ** IERC20Like(tokenOut).decimals()
+        / 10 ** IERC20Like(tokenIn).decimals(),
+    maxSlippage    : maxSlippage
+});
 ```
 
 **Rationale:** Zero slippage would disable protection, allowing arbitrarily bad trades by compromised allocators.

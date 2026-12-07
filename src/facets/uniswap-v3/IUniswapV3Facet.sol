@@ -204,7 +204,7 @@ interface IUniswapV3Facet is IFacet {
     /**
      * @notice Swaps tokens via the Uniswap V3 SwapRouter (exact input single). Reverts if the
      *        output is below the amount of input tokens spent, converted 1:1 to the output token
-     *        decimals and scaled by the pool's max slippage.
+     *        decimals (rounded down) and scaled by the pool's max slippage.
      * @param  pool         Address of the Uniswap V3 pool.
      * @param  tokenIn      Address of the input token.
      * @param  amountIn     Amount of input tokens to swap.
