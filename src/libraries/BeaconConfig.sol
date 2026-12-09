@@ -1890,7 +1890,7 @@ library BeaconConfig {
         pure
         returns (IEnumerableIntegrations.Integration memory integration)
     {
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](23);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](25);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_setMaxSlippage.selector,
@@ -1898,111 +1898,121 @@ library BeaconConfig {
         );
 
         wires[1] = IEnumerableIntegrations.Wire(
+            IUniswapV3Controller.uniswapV3_setSwapMaxSlippage.selector,
+            IUniswapV3Facet.setSwapMaxSlippage.selector
+        );
+
+        wires[2] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_setMaxTickDelta.selector,
             IUniswapV3Facet.setMaxTickDelta.selector
         );
 
-        wires[2] = IEnumerableIntegrations.Wire(
+        wires[3] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_setLiquidityLowerTickBound.selector,
             IUniswapV3Facet.setLiquidityLowerTickBound.selector
         );
 
-        wires[3] = IEnumerableIntegrations.Wire(
+        wires[4] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_setLiquidityUpperTickBound.selector,
             IUniswapV3Facet.setLiquidityUpperTickBound.selector
         );
 
-        wires[4] = IEnumerableIntegrations.Wire(
+        wires[5] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_setTWAPSecondsAgo.selector,
             IUniswapV3Facet.setTWAPSecondsAgo.selector
         );
 
-        wires[5] = IEnumerableIntegrations.Wire(
+        wires[6] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_swap.selector,
             IUniswapV3Facet.swap.selector
         );
 
-        wires[6] = IEnumerableIntegrations.Wire(
+        wires[7] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_addLiquidity.selector,
             IUniswapV3Facet.addLiquidity.selector
         );
 
-        wires[7] = IEnumerableIntegrations.Wire(
+        wires[8] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_removeLiquidity.selector,
             IUniswapV3Facet.removeLiquidity.selector
         );
 
-        wires[8] = IEnumerableIntegrations.Wire(
+        wires[9] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getAggregateDepositRateLimitKey.selector,
             IUniswapV3Facet.getAggregateDepositRateLimitKey.selector
         );
 
-        wires[9] = IEnumerableIntegrations.Wire(
+        wires[10] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getAssetDepositRateLimitKey.selector,
             IUniswapV3Facet.getAssetDepositRateLimitKey.selector
         );
 
-        wires[10] = IEnumerableIntegrations.Wire(
+        wires[11] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getLiquidityTickBounds.selector,
             IUniswapV3Facet.getLiquidityTickBounds.selector
         );
 
-        wires[11] = IEnumerableIntegrations.Wire(
+        wires[12] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getMaxSlippage.selector,
             IUniswapV3Facet.getMaxSlippage.selector
         );
 
-        wires[12] = IEnumerableIntegrations.Wire(
+        wires[13] = IEnumerableIntegrations.Wire(
+            IUniswapV3Controller.uniswapV3_getSwapMaxSlippage.selector,
+            IUniswapV3Facet.getSwapMaxSlippage.selector
+        );
+
+        wires[14] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getMaxTickDelta.selector,
             IUniswapV3Facet.getMaxTickDelta.selector
         );
 
-        wires[13] = IEnumerableIntegrations.Wire(
+        wires[15] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getSwapRateLimitKey.selector,
             IUniswapV3Facet.getSwapRateLimitKey.selector
         );
 
-        wires[14] = IEnumerableIntegrations.Wire(
+        wires[16] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getTWAPSecondsAgo.selector,
             IUniswapV3Facet.getTWAPSecondsAgo.selector
         );
 
-        wires[15] = IEnumerableIntegrations.Wire(
+        wires[17] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getAggregateWithdrawRateLimitKey.selector,
             IUniswapV3Facet.getAggregateWithdrawRateLimitKey.selector
         );
 
-        wires[16] = IEnumerableIntegrations.Wire(
+        wires[18] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_getAssetWithdrawRateLimitKey.selector,
             IUniswapV3Facet.getAssetWithdrawRateLimitKey.selector
         );
 
-        wires[17] = IEnumerableIntegrations.Wire(
+        wires[19] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_VERSION.selector,
             IFacet.VERSION.selector
         );
 
-        wires[18] = IEnumerableIntegrations.Wire(
+        wires[20] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_MAX_TICK_DELTA.selector,
             IUniswapV3Facet.MAX_TICK_DELTA.selector
         );
 
-        wires[19] = IEnumerableIntegrations.Wire(
+        wires[21] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_MIN_TICK.selector,
             IUniswapV3Facet.MIN_TICK.selector
         );
 
-        wires[20] = IEnumerableIntegrations.Wire(
+        wires[22] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_MAX_TICK.selector,
             IUniswapV3Facet.MAX_TICK.selector
         );
 
-        wires[21] = IEnumerableIntegrations.Wire(
+        wires[23] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_positionManager.selector,
             IUniswapV3Facet.positionManager.selector
         );
 
-        wires[22] = IEnumerableIntegrations.Wire(
+        wires[24] = IEnumerableIntegrations.Wire(
             IUniswapV3Controller.uniswapV3_router.selector,
             IUniswapV3Facet.router.selector
         );

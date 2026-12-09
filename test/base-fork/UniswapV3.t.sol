@@ -141,6 +141,7 @@ abstract contract UniswapV3_TestBase is ForkTestBase {
         rateLimits.setRateLimitData(uniswapV3_AusdUsdsPool_UsdsRemoveLiquidityKey,      1_000_000e18, uint256(1_000_000e18) / 1 days);
 
         foreignController.uniswapV3_setMaxSlippage(_getPool(), 0.98e18);
+        foreignController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.98e18);
         foreignController.uniswapV3_setMaxTickDelta(_getPool(), 200);
 
         // Pools are new so need a shorter twap for testing
@@ -298,13 +299,13 @@ contract ForeignController_UniswapV3_Swap_Tests is UniswapV3_TestBase {
         vm.stopPrank();
     }
 
-    function test_swapUniswapV3_maxSlippageNotSet() public {
+    function test_swapUniswapV3_swapMaxSlippageNotSet() public {
         vm.startPrank(Base.SPARK_EXECUTOR);
-        foreignController.uniswapV3_setMaxSlippage(_getPool(), 0);
+        foreignController.uniswapV3_setSwapMaxSlippage(_getPool(), 0);
         vm.stopPrank();
 
         vm.startPrank(allocator);
-        vm.expectRevert("UniswapV3Facet/max-slippage-not-set");
+        vm.expectRevert("UniswapV3Facet/swap-max-slippage-not-set");
         foreignController.uniswapV3_swap(
             _getPool(),
             address(token0),
@@ -329,7 +330,7 @@ contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase
         IUniswapV3PoolLike(_getPool()).increaseObservationCardinalityNext(16);
 
         vm.startPrank(Base.SPARK_EXECUTOR);
-        foreignController.uniswapV3_setMaxSlippage(_getPool(), 0.999e18);
+        foreignController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.999e18);
         vm.stopPrank();
 
         _mintPosition(stranger, initTick - 1000, initTick + 1000, _token0Units(1_000_000), _token1Units(1_000_000));
@@ -412,7 +413,7 @@ contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase
         return amount * 10 ** uint256(IERC20(address(token1)).decimals());
     }
 
-    function test_swapUniswapV3_revertsWhenRealizedPriceBelowMaxSlippage() public {
+    function test_swapUniswapV3_revertsWhenRealizedPriceBelowSwapMaxSlippage() public {
         _pushSpot(initTick - PRICE_OFFSET_TICKS);
 
         uint256 amountIn = _token0Units(100_000);
@@ -420,7 +421,24 @@ contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase
         deal(address(token0), address(almProxy), amountIn);
 
         vm.startPrank(allocator);
-        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        foreignController.uniswapV3_swap(_getPool(), address(token0), amountIn, 1, 200);
+        vm.stopPrank();
+    }
+
+    function test_swapUniswapV3_revertsBelowSwapMaxSlippageWithLooseMaxSlippage() public {
+        vm.startPrank(Base.SPARK_EXECUTOR);
+        foreignController.uniswapV3_setMaxSlippage(_getPool(), 1);
+        vm.stopPrank();
+
+        _pushSpot(initTick - PRICE_OFFSET_TICKS);
+
+        uint256 amountIn = _token0Units(100_000);
+
+        deal(address(token0), address(almProxy), amountIn);
+
+        vm.startPrank(allocator);
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
         foreignController.uniswapV3_swap(_getPool(), address(token0), amountIn, 1, 200);
         vm.stopPrank();
     }
@@ -455,7 +473,7 @@ contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase
         deal(address(token1), address(almProxy), amountIn);
 
         vm.startPrank(allocator);
-        vm.expectRevert("UniswapV3Facet/min-amount-below-bound");
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
         foreignController.uniswapV3_swap(_getPool(), address(token1), amountIn, 1, 1000);
         vm.stopPrank();
     }
