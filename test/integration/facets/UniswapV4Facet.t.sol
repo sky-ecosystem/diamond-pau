@@ -8,7 +8,8 @@ import { IFacet }                                from "../../../src/facets/IFace
 import { IUniswapV4Facet }                       from "../../../src/facets/uniswap-v4/IUniswapV4Facet.sol";
 import { makeAddressBytes32Key, makeBytes32Key } from "../../../src/libraries/RateLimitHelpers.sol";
 
-import { UniswapV4Facet } from "../../../src/facets/uniswap-v4/UniswapV4Facet.sol";
+import { StablePricingModule } from "../../../src/facets/uniswap-v4/pricing-modules/StablePricingModule.sol";
+import { UniswapV4Facet }      from "../../../src/facets/uniswap-v4/UniswapV4Facet.sol";
 
 import { Integration_TestBase } from "../TestBase.t.sol";
 
@@ -18,17 +19,21 @@ interface IControllerLike {
 
     function setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinPrice,
+        uint256 tickUpperMaxPrice,
         uint24  maxTickSpacing
     ) external;
+
+    function setPricingModule(address token, address module) external;
 
     function getMaxSlippage(bytes32 poolId) external view returns (uint256);
 
     function getTickLimits(bytes32 poolId)
         external
         view
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+        returns (uint256 tickLowerMinPrice, uint256 tickUpperMaxPrice, uint24 maxTickSpacing);
+
+    function getPricingModule(address token) external view returns (address);
 
     function getAggregateDepositRateLimitKey(bytes32 poolId) external pure returns (bytes32);
 
@@ -67,7 +72,7 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.label(facet, "UniswapV4Facet");
 
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](12);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](14);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IControllerLike.setMaxSlippage.selector,
@@ -127,6 +132,16 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         wires[11] = IEnumerableIntegrations.Wire(
             IControllerLike.router.selector,
             IUniswapV4Facet.router.selector
+        );
+
+        wires[12] = IEnumerableIntegrations.Wire(
+            IControllerLike.setPricingModule.selector,
+            IUniswapV4Facet.setPricingModule.selector
+        );
+
+        wires[13] = IEnumerableIntegrations.Wire(
+            IControllerLike.getPricingModule.selector,
+            IUniswapV4Facet.getPricingModule.selector
         );
 
         IEnumerableIntegrations.Config memory config = IEnumerableIntegrations.Config(facet, wires);
@@ -234,6 +249,35 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         _assertReentrancyGuardWrittenToTwice(address(controller));
 
         assertEq(controller.getMaxSlippage(_POOL_ID), 0.98e18);
+
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 1e18 + 1); // Positive slippage is allowed
+
+        assertEq(controller.getMaxSlippage(_POOL_ID), 1e18 + 1);
+
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 0); // Unsetting is allowed
+
+        assertEq(controller.getMaxSlippage(_POOL_ID), 0);
+    }
+
+    /**********************************************************************************************/
+    /*** ERC-7201 storage location Tests                                                                 ***/
+    /**********************************************************************************************/
+
+    function test_facetStorageLocation() external {
+        bytes32 location = keccak256(
+            abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v2")) - 1)
+        ) & ~bytes32(uint256(0xff));
+
+        assertEq(location, 0xb1648ee3811ece48155ac3b52c4a65753ce7c5511a1f991349e908df7d7cc700);
+
+        vm.prank(admin);
+        controller.setMaxSlippage(_POOL_ID, 0.98e18);
+        assertEq(
+            uint256(vm.load(address(controller), keccak256(abi.encode(_POOL_ID, location)))),
+            0.98e18
+        );
     }
 
     /**********************************************************************************************/
@@ -294,24 +338,117 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.prank(admin);
         controller.setTickLimits(_POOL_ID, 1, 2, 1);
+
+        vm.prank(admin);
+        controller.setTickLimits(_POOL_ID, 0, 0, 0);
     }
 
     function test_setTickLimits() external {
         vm.expectEmit(address(controller));
-        emit IUniswapV4Facet.UniswapV4TickLimitsSet(_POOL_ID, -60, 60, 20);
+        emit IUniswapV4Facet.UniswapV4TickLimitsSet(_POOL_ID, 0.99e18, 1.01e18, 20);
 
         vm.record();
 
         vm.prank(admin);
-        controller.setTickLimits(_POOL_ID, -60, 60, 20);
+        controller.setTickLimits(_POOL_ID, 0.99e18, 1.01e18, 20);
 
         _assertReentrancyGuardWrittenToTwice(address(controller));
 
-        ( int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing ) = controller.getTickLimits(_POOL_ID);
+        (
+            uint256 tickLowerMinPrice,
+            uint256 tickUpperMaxPrice,
+            uint24  maxTickSpacing
+        ) = controller.getTickLimits(_POOL_ID);
 
-        assertEq(tickLowerMin,   -60);
-        assertEq(tickUpperMax,   60);
-        assertEq(maxTickSpacing, 20);
+        assertEq(tickLowerMinPrice, 0.99e18);
+        assertEq(tickUpperMaxPrice, 1.01e18);
+        assertEq(maxTickSpacing,       20);
+    }
+
+    /**********************************************************************************************/
+    /*** setPricingModule Tests                                                                 ***/
+    /**********************************************************************************************/
+
+    function test_setPricingModule_reentrancy() external {
+        _setEntered(address(controller));
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        controller.setPricingModule(address(0), address(0));
+    }
+
+    function test_setPricingModule_notAdmin() external {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFacet.AccessControlUnauthorizedAccount.selector,
+                unauthorized,
+                DEFAULT_ADMIN_ROLE
+            )
+        );
+
+        vm.prank(unauthorized);
+        controller.setPricingModule(address(0), address(0));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFacet.AccessControlUnauthorizedAccount.selector,
+                allocator,
+                DEFAULT_ADMIN_ROLE
+            )
+        );
+
+        vm.prank(allocator);
+        controller.setPricingModule(address(0), address(0));
+    }
+
+    function test_setPricingModule_zeroToken() external {
+        vm.expectRevert("UniswapV4Facet/zero-token");
+        vm.prank(admin);
+        controller.setPricingModule(address(0), address(0));
+    }
+
+    function test_setPricingModule_zeroScale() external {
+        address token  = makeAddr("token");
+        address module = makeAddr("module");
+
+        vm.mockCall(module, abi.encodeWithSignature("scale()"), abi.encode(uint256(0)));
+
+        vm.expectRevert("UniswapV4Facet/zero-scale");
+        vm.prank(admin);
+        controller.setPricingModule(token, module);
+    }
+
+    function test_setPricingModule() external {
+        address token  = makeAddr("token");
+        address module = address(new StablePricingModule(admin, 1e18, 6));
+
+        assertEq(controller.getPricingModule(token), address(0));
+
+        vm.expectEmit(address(controller));
+        emit IUniswapV4Facet.UniswapV4PricingModuleSet(token, module);
+
+        vm.record();
+
+        vm.prank(admin);
+        controller.setPricingModule(token, module);
+
+        _assertReentrancyGuardWrittenToTwice(address(controller));
+
+        assertEq(controller.getPricingModule(token), module);
+    }
+
+    function test_setPricingModule_unset() external {
+        address token  = makeAddr("token");
+        address module = address(new StablePricingModule(admin, 1e18, 6));
+
+        vm.prank(admin);
+        controller.setPricingModule(token, module);
+
+        vm.expectEmit(address(controller));
+        emit IUniswapV4Facet.UniswapV4PricingModuleSet(token, address(0));
+
+        vm.prank(admin);
+        controller.setPricingModule(token, address(0));
+
+        assertEq(controller.getPricingModule(token), address(0));
     }
 
     /**********************************************************************************************/

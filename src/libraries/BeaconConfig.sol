@@ -2036,7 +2036,7 @@ library BeaconConfig {
         pure
         returns (IEnumerableIntegrations.Integration memory integration)
     {
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](17);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](19);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IUniswapV4Controller.uniswapV4_setMaxSlippage.selector,
@@ -2121,6 +2121,16 @@ library BeaconConfig {
         wires[16] = IEnumerableIntegrations.Wire(
             IUniswapV4Controller.uniswapV4_router.selector,
             IUniswapV4Facet.router.selector
+        );
+
+        wires[17] = IEnumerableIntegrations.Wire(
+            IUniswapV4Controller.uniswapV4_setPricingModule.selector,
+            IUniswapV4Facet.setPricingModule.selector
+        );
+
+        wires[18] = IEnumerableIntegrations.Wire(
+            IUniswapV4Controller.uniswapV4_getPricingModule.selector,
+            IUniswapV4Facet.getPricingModule.selector
         );
 
         integration = IEnumerableIntegrations.Integration({

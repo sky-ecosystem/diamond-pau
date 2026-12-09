@@ -15,11 +15,13 @@ interface IUniswapV4Controller {
 
     function uniswapV4_setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinPrice,
+        uint256 tickUpperMaxPrice,
         uint24  maxTickSpacing
     )
         external;
+
+    function uniswapV4_setPricingModule(address token, address module) external;
 
     function uniswapV4_mintPosition(
         bytes32 poolId,
@@ -77,7 +79,9 @@ interface IUniswapV4Controller {
     function uniswapV4_getTickLimits(bytes32 poolId)
         external
         view
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+        returns (uint256 tickLowerMinPrice, uint256 tickUpperMaxPrice, uint24 maxTickSpacing);
+
+    function uniswapV4_getPricingModule(address token) external view returns (address module);
 
     function uniswapV4_getAggregateWithdrawRateLimitKey(bytes32 poolId)
         external
