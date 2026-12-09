@@ -13,7 +13,10 @@ import { IHooks }   from "../../lib/uniswap-v4-periphery/lib/v4-core/src/interfa
 
 import { Actions } from "../../lib/uniswap-v4-periphery/src/libraries/Actions.sol";
 
-import { IUniswapV4Facet } from "../../src/facets/uniswap-v4/IUniswapV4Facet.sol";
+import { BoundedVaultPricingModule } from "../../src/facets/uniswap-v4/pricing-modules/BoundedVaultPricingModule.sol";
+import { IPricingModule }            from "../../src/facets/uniswap-v4/pricing-modules/IPricingModule.sol";
+import { StablePricingModule }       from "../../src/facets/uniswap-v4/pricing-modules/StablePricingModule.sol";
+import { VaultPricingModule }        from "../../src/facets/uniswap-v4/pricing-modules/VaultPricingModule.sol";
 
 import {
     IERC20Like,
@@ -39,21 +42,25 @@ interface IPositionManagerPoolLike {
 }
 
 /**
- * @dev Tests for the USD-denominated validations of the UniswapV4Facet, which allow it to support
- *      pools of USD-pegged tokens and/or ERC4626 vaults with USD-pegged underlying assets:
+ * @dev Tests for the pricing-module validations of the UniswapV4Facet, which allow it to support
+ *      pools of pegged tokens and/or ERC4626 vaults over pegged underlying assets:
  *      - Tick limits expressed in underlying ticks when minting/increasing positions.
- *      - Token configs, required for every token, and the allowed USD price range of vault
- *        tokens bounding `convertToAssets`, which moves up as the vault accrues yield.
- *      - Aggregate deposit/withdraw rate limits charged in USD value.
- *      - Swap max slippage validated in USD value.
+ *      - Pricing modules required for every token, with matching scales, and bounded vault
+ *        exchange rates via `BoundedVaultPricingModule`.
+ *      - Aggregate deposit/withdraw rate limits charged in module value units.
+ *      - Swap max slippage validated in module value units.
  */
-abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
+abstract contract UniswapV4_PricingModules_TestBase is UniswapV4_TestBase {
 
-    // Max growth of the USD price of vault tokens, well above the yield of the tested vaults.
+    // Scale of 1e36 ensures 18-decimal tokens and vaults over 18-decimal assets retain full
+    // precision for per-base-unit prices (e.g. 1 USDS base unit = 1e18, 1 USDC base unit = 1e30).
+    uint256 internal constant _SCALE = 1e36;
+
+    // Max growth of the exchange rate of vault tokens, well above the yield of the tested vaults.
     uint256 internal constant _MAX_GROWTH_PER_YEAR = 0.2e18;
 
-    // Tick limits are set to the USD prices at the underlying ticks `_fairUnderlyingTick -/+
-    // _TICK_RANGE` (roughly 0.999 to 1.001 in USD terms).
+    // Tick limits are set to the relative prices at the underlying ticks `_fairUnderlyingTick -/+
+    // _TICK_RANGE` (roughly 0.999 to 1.001 relative to the fair price).
     int24 internal constant _TICK_RANGE = 10;
 
     bytes32 internal _poolId;
@@ -64,19 +71,21 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     uint256 internal _unit0;
     uint256 internal _unit1;
 
-    // Raw tick at which 1 USD of token0 is worth 1 USD of token1, at the time of the setup.
+    // Raw tick at which 1 value unit of token0 is worth 1 value unit of token1, at setup time.
     int24 internal _fairTick;
 
     // Underlying tick at which 1 underlying asset0 is worth 1 underlying asset1 (i.e. the peg).
     int24 internal _fairUnderlyingTick;
 
-    uint256 internal _tickLowerMinUsdPrice;
-    uint256 internal _tickUpperMaxUsdPrice;
+    uint256 internal _tickLowerMinPrice;
+    uint256 internal _tickUpperMaxPrice;
 
-    // Liquidity amount that corresponds to roughly 100k USD of each token over a 20 tick range.
+    // Liquidity amount that corresponds to roughly 100k units of each token over a 20 tick range.
     uint128 internal _liquidity;
 
-    mapping(address token => bool isVault) internal _isVault;
+    mapping(address token => bool    isVault)            internal _isVault;
+    mapping(address token => address pricingModule)      internal _pricingModules;
+    mapping(address token => address assetPricingModule) internal _assetPricingModules;
 
     // First vault token of the pool (if any), and the other token of the pool.
     address internal _vault;
@@ -112,7 +121,7 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         _setUpKeysAndLimits();
     }
 
-    // Creates a new pool at the fair price and seeds it with roughly 1m USD of each token.
+    // Creates a new pool at the fair price and seeds it with roughly 1m units of each token.
     function _setUpNewPool() internal {
         PoolKey memory poolKey = PoolKey({
             currency0   : Currency.wrap(_token0),
@@ -182,19 +191,19 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         vm.startPrank(SPARK_PROXY);
 
-        rateLimits.setRateLimitData(_aggregateDepositLimitKey,  100_000_000e18,        0);
-        rateLimits.setRateLimitData(_token0DepositLimitKey,     100_000_000 * _unit0,  0);
-        rateLimits.setRateLimitData(_token1DepositLimitKey,     100_000_000 * _unit1,  0);
-        rateLimits.setRateLimitData(_aggregateWithdrawLimitKey, 100_000_000e18,        0);
-        rateLimits.setRateLimitData(_token0WithdrawLimitKey,    100_000_000 * _unit0,  0);
-        rateLimits.setRateLimitData(_token1WithdrawLimitKey,    100_000_000 * _unit1,  0);
-        rateLimits.setRateLimitData(_token0SwapLimitKey,        100_000_000 * _unit0,  0);
-        rateLimits.setRateLimitData(_token1SwapLimitKey,        100_000_000 * _unit1,  0);
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey,  100_000_000 * _SCALE, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,     100_000_000 * _unit0, 0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,     100_000_000 * _unit1, 0);
+        rateLimits.setRateLimitData(_aggregateWithdrawLimitKey, 100_000_000 * _SCALE, 0);
+        rateLimits.setRateLimitData(_token0WithdrawLimitKey,    100_000_000 * _unit0, 0);
+        rateLimits.setRateLimitData(_token1WithdrawLimitKey,    100_000_000 * _unit1, 0);
+        rateLimits.setRateLimitData(_token0SwapLimitKey,        100_000_000 * _unit0, 0);
+        rateLimits.setRateLimitData(_token1SwapLimitKey,        100_000_000 * _unit1, 0);
 
         vm.stopPrank();
 
-        _setDefaultTokenConfig(_token0);
-        _setDefaultTokenConfig(_token1);
+        _setDefaultPricingModule(_token0);
+        _setDefaultPricingModule(_token1);
 
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE);
 
@@ -203,13 +212,13 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     }
 
     /**********************************************************************************************/
-    /*** USD value helper functions                                                             ***/
+    /*** Value and price helper functions                                                       ***/
     /**********************************************************************************************/
 
-    // USD value of `amount` of `token` (1e18 precision), at the USD price of one whole `token`
-    // (same as in the facet).
-    function _getUsdValue(address token, uint256 amount) internal view returns (uint256) {
-        return FullMath.mulDiv(amount, _getUsdPrice(token), 10 ** IERC20Like(token).decimals());
+    // Value of `amount` base units of `token` (in `_SCALE` precision), at the live price of one
+    // base unit.
+    function _getValue(address token, uint256 amount) internal view returns (uint256) {
+        return amount * _getLivePrice(token);
     }
 
     function _getAssetUnit(address token) internal view returns (uint256) {
@@ -222,16 +231,17 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         return FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
     }
 
-    // Ratio by which raw prices are scaled into USD prices, i.e. the ratio of the USD values of
-    // one base unit of each token (same as in the facet).
-    function _getUsdRatio() internal view returns (uint256 numerator, uint256 denominator) {
-        numerator   = _getUsdPrice(_token1) * _unit0;
-        denominator = _getUsdPrice(_token0) * _unit1;
+    // Ratio by which raw prices are converted into relative prices, i.e. `price1 / price0`
+    // (same as in the facet).
+    function _getRatio() internal view returns (uint256 numerator, uint256 denominator) {
+        numerator   = _getLivePrice(_token1);
+        denominator = _getLivePrice(_token0);
     }
 
-    // USD price (1e18 precision) at a raw `tick`, rounded the same way as in the facet.
-    function _getUsdPriceAtRawTick(int24 tick, bool roundUp) internal view returns (uint256) {
-        ( uint256 numerator, uint256 denominator ) = _getUsdRatio();
+    // Price relative to the fair price (1e18 = parity) at a raw `tick`, rounded the same way as
+    // in the facet.
+    function _getPriceAtRawTick(int24 tick, bool roundUp) internal view returns (uint256) {
+        ( uint256 numerator, uint256 denominator ) = _getRatio();
 
         if (!roundUp) {
             return FullMath.mulDiv(
@@ -248,9 +258,10 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         );
     }
 
-    // USD price (1e18 precision) at an underlying tick, i.e. a tick of the equivalent pool between
-    // the underlying assets of the tokens, which only depends on the decimals of the assets.
-    function _getUsdPriceAtUnderlyingTick(int24 tick, bool roundUp) internal view returns (uint256) {
+    // Relative price (1e18 = parity) at an underlying tick, i.e. a tick of the equivalent pool
+    // between the underlying assets of the tokens, which only depends on the decimals of the
+    // assets.
+    function _getPriceAtUnderlyingTick(int24 tick, bool roundUp) internal view returns (uint256) {
         uint256 assetUnit0 = _getAssetUnit(_token0);
         uint256 assetUnit1 = _getAssetUnit(_token1);
 
@@ -270,14 +281,14 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     }
 
     function _isValidTickLower(int24 tick) internal view returns (bool) {
-        return _getUsdPriceAtRawTick(tick, false) >= _tickLowerMinUsdPrice;
+        return _getPriceAtRawTick(tick, false) >= _tickLowerMinPrice;
     }
 
     function _isValidTickUpper(int24 tick) internal view returns (bool) {
-        return _getUsdPriceAtRawTick(tick, true) <= _tickUpperMaxUsdPrice;
+        return _getPriceAtRawTick(tick, true) <= _tickUpperMaxPrice;
     }
 
-    // Lowest raw tick that satisfies `_tickLowerMinUsdPrice`.
+    // Lowest raw tick that satisfies `_tickLowerMinPrice`.
     function _getLowestValidTickLower() internal view returns (int24 tick) {
         tick = _getFairTick();
 
@@ -285,7 +296,7 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         while (!_isValidTickLower(tick)) ++tick;
     }
 
-    // Highest raw tick that satisfies `_tickUpperMaxUsdPrice`.
+    // Highest raw tick that satisfies `_tickUpperMaxPrice`.
     function _getHighestValidTickUpper() internal view returns (int24 tick) {
         tick = _getFairTick();
 
@@ -300,14 +311,15 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         );
     }
 
-    // Raw sqrt price at which 1 USD of token0 is worth 1 USD of token1.
+    // Raw sqrt price at which 1 base unit of token0 / price0 == 1 base unit of token1 / price1,
+    // i.e. raw price (token1 base units per token0 base unit) = price0 / price1.
     function _getFairSqrtPriceX96() internal view returns (uint160) {
         return uint160(
             Math.sqrt(
                 FullMath.mulDiv(
-                    _getUsdValue(_token0, _unit0) * _unit1,
+                    _getLivePrice(_token0),
                     1 << 192,
-                    _getUsdValue(_token1, _unit1) * _unit0
+                    _getLivePrice(_token1)
                 )
             )
         );
@@ -328,16 +340,16 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         view
         returns (uint128)
     {
-        uint256 usdValueIn = _getUsdValue(tokenIn, amountIn);
+        uint256 valueIn = _getValue(tokenIn, amountIn);
 
-        // Binary search, as the USD value is monotonic in the amount.
+        // Binary search, as the value is monotonic in the amount.
         uint256 low  = 0;
         uint256 high = type(uint128).max;
 
         while (low < high) {
             uint256 mid = (low + high) / 2;
 
-            if (_getUsdValue(tokenOut, mid) * 1e18 >= usdValueIn * maxSlippage) high = mid;
+            if (_getValue(tokenOut, mid) * 1e18 >= valueIn * maxSlippage) high = mid;
             else low = mid + 1;
         }
 
@@ -373,35 +385,62 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         });
     }
 
-    // Sets the tick limits to the USD prices at the underlying ticks `tickLowerMin` and
+    // Sets the tick limits to the relative prices at the underlying ticks `tickLowerMin` and
     // `tickUpperMax`.
     function _setTickLimits(int24 tickLowerMin, int24 tickUpperMax) internal {
-        _tickLowerMinUsdPrice = _getUsdPriceAtUnderlyingTick(tickLowerMin, false);
-        _tickUpperMaxUsdPrice = _getUsdPriceAtUnderlyingTick(tickUpperMax, true);
+        _tickLowerMinPrice = _getPriceAtUnderlyingTick(tickLowerMin, false);
+        _tickUpperMaxPrice = _getPriceAtUnderlyingTick(tickUpperMax, true);
 
         vm.prank(SPARK_PROXY);
         mainnetController.uniswapV4_setTickLimits({
-            poolId               : _poolId,
-            tickLowerMinUsdPrice : _tickLowerMinUsdPrice,
-            tickUpperMaxUsdPrice : _tickUpperMaxUsdPrice,
-            maxTickSpacing       : 100
+            poolId            : _poolId,
+            tickLowerMinPrice : _tickLowerMinPrice,
+            tickUpperMaxPrice : _tickUpperMaxPrice,
+            maxTickSpacing    : 100
         });
     }
 
-    function _setTokenConfig(address token, IUniswapV4Facet.TokenKind kind, uint256 maxGrowthPerYear)
-        internal
-    {
+    function _setPricingModule(address token, address module) internal {
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTokenConfig(token, uint8(kind), maxGrowthPerYear);
+        mainnetController.uniswapV4_setPricingModule(token, module);
     }
 
-    // Configures vault tokens as `VAULT` with the default max growth, and others as `PEGGED`.
-    function _setDefaultTokenConfig(address token) internal {
+    function _deployDefaultPricingModule(address token) internal returns (address module) {
         if (_isVault[token]) {
-            _setTokenConfig(token, IUniswapV4Facet.TokenKind.VAULT, _MAX_GROWTH_PER_YEAR);
+            address assetPricingModule = address(
+                new StablePricingModule(
+                    SPARK_PROXY,
+                    _SCALE,
+                    IERC20Like(IERC4626Like(token).asset()).decimals()
+                )
+            );
+
+            _assetPricingModules[token] = assetPricingModule;
+
+            module = address(
+                new BoundedVaultPricingModule(
+                    SPARK_PROXY,
+                    _SCALE,
+                    token,
+                    assetPricingModule,
+                    _MAX_GROWTH_PER_YEAR
+                )
+            );
         } else {
-            _setTokenConfig(token, IUniswapV4Facet.TokenKind.PEGGED, 0);
+            module = address(
+                new StablePricingModule(SPARK_PROXY, _SCALE, IERC20Like(token).decimals())
+            );
         }
+    }
+
+    // Deploys and registers a `BoundedVaultPricingModule` for vault tokens, and a
+    // `StablePricingModule` for non-vault tokens.
+    function _setDefaultPricingModule(address token) internal {
+        address module = _deployDefaultPricingModule(token);
+
+        _pricingModules[token] = module;
+
+        _setPricingModule(token, module);
     }
 
     function _setMaxSlippage(uint256 maxSlippage) internal {
@@ -409,23 +448,19 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         mainnetController.uniswapV4_setMaxSlippage(_poolId, maxSlippage);
     }
 
-    function _getRefUsdPrice(address token) internal view returns (uint256 refUsdPrice) {
-        ( , , refUsdPrice, , ) = mainnetController.uniswapV4_getTokenConfig(token);
+    // Live exchange rate of `vault` at `SAMPLE_SHARES` (1e36 base units of shares).
+    function _getLiveRate(address vault) internal view returns (uint256) {
+        return IERC4626Like(vault).convertToAssets(1e36);
     }
 
-    function _getRefTimestamp(address token) internal view returns (uint256 refTimestamp) {
-        ( , , , refTimestamp, ) = mainnetController.uniswapV4_getTokenConfig(token);
-    }
+    // Live price of one base unit of `token` (in `_SCALE` precision), computed the same way as in
+    // the corresponding pricing module.
+    function _getLivePrice(address token) internal view returns (uint256) {
+        if (!_isVault[token]) return _SCALE / (10 ** IERC20Like(token).decimals());
 
-    // USD value of one whole `token` (1e18 precision), at the exchange rate reported by the vault.
-    // NOTE: Vaults are sampled from 1e18 whole shares, the same way as in the facet, so that the
-    //       USD price has full 1e18 precision regardless of the decimals of the asset.
-    function _getUsdPrice(address token) internal view returns (uint256) {
-        if (!_isVault[token]) return 1e18;
+        uint256 assetPrice = _SCALE / _getAssetUnit(token);
 
-        return
-            IERC4626Like(token).convertToAssets(10 ** IERC20Like(token).decimals() * 1e18) /
-            _getAssetUnit(token);
+        return FullMath.mulDiv(_getLiveRate(token), assetPrice, 1e36);
     }
 
     // Expects mint, increase and swaps in both directions to revert with `reason`.
@@ -450,12 +485,27 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         this.externalSwap(_token1, uint128(1_000 * _unit1), 0);
     }
 
+    // Expects mint, increase, swaps in both directions, and decrease to revert with `reason`.
+    function _assertAllOpsRevert(
+        uint256        tokenId,
+        int24          tickLower,
+        int24          tickUpper,
+        bytes   memory reason
+    )
+        internal
+    {
+        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, reason);
+
+        vm.expectRevert(reason);
+        this.externalDecrease(tokenId);
+    }
+
     // Decreases `_liquidity` of the position, and asserts that the aggregate withdraw rate limit
-    // is charged with the USD prices (of one whole token, 1e18 precision) of the tokens.
-    function _assertDecreaseChargedAtUsdPrices(
+    // is charged with the given per-base-unit prices of the tokens.
+    function _assertDecreaseChargedAtPrices(
         uint256 tokenId,
-        uint256 usdPrice0,
-        uint256 usdPrice1
+        uint256 price0,
+        uint256 price1
     )
         internal
     {
@@ -473,10 +523,9 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         // NOTE: Positions out of range of the current price only return one of the tokens.
         assertGt(amount0 + amount1, 0);
 
-        assertApproxEqRel(
+        assertEq(
             withdrawLimit - rateLimits.getCurrentRateLimit(_aggregateWithdrawLimitKey),
-            amount0 * usdPrice0 / _unit0 + amount1 * usdPrice1 / _unit1,
-            1e12
+            amount0 * price0 + amount1 * price1
         );
     }
 
@@ -495,10 +544,10 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         int24 tickLower = _getLowestValidTickLower();
         int24 tickUpper = _getHighestValidTickUpper();
 
-        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-price-too-low");
         this.externalMint(tickLower - 1, tickUpper);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-price-too-high");
         this.externalMint(tickLower, tickUpper + 1);
 
         uint256 tokenId = _mint(tickLower, tickUpper);
@@ -523,12 +572,12 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         // Position ticks are re-checked against the current limits on increase.
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE + 1, _fairUnderlyingTick + _TICK_RANGE);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-price-too-low");
         this.externalIncrease(tokenId);
 
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE - 1);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-price-too-high");
         this.externalIncrease(tokenId);
 
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE);
@@ -542,10 +591,10 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     }
 
     /**********************************************************************************************/
-    /*** Token config tests (all pools)                                                         ***/
+    /*** Pricing module tests (all pools)                                                       ***/
     /**********************************************************************************************/
 
-    function test_uniswapV4_tokenConfigRequired() external {
+    function test_uniswapV4_pricingModuleRequired() external {
         int24 tickLower = _getLowestValidTickLower();
         int24 tickUpper = _getHighestValidTickUpper();
 
@@ -553,30 +602,82 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         _setMaxSlippage(0.99e18);
 
-        // Without a config, no token is implicitly valued at par, and all actions adding exposure
-        // revert, regardless of which token of the pool is not configured.
-        _setTokenConfig(_token0, IUniswapV4Facet.TokenKind.NONE, 0);
+        // With no fallback, unsetting either token's module makes all operations revert.
+        _setPricingModule(_token0, address(0));
 
-        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/token-not-configured");
+        _assertAllOpsRevert(tokenId, tickLower, tickUpper, "UniswapV4Facet/pricing-module-not-set");
 
-        _setDefaultTokenConfig(_token0);
-        _setTokenConfig(_token1, IUniswapV4Facet.TokenKind.NONE, 0);
+        _setPricingModule(_token0, _pricingModules[_token0]);
+        _setPricingModule(_token1, address(0));
 
-        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/token-not-configured");
+        _assertAllOpsRevert(tokenId, tickLower, tickUpper, "UniswapV4Facet/pricing-module-not-set");
 
-        _setDefaultTokenConfig(_token1);
+        _setPricingModule(_token1, _pricingModules[_token1]);
 
         _increase(tokenId);
     }
 
-    function test_uniswapV4_tokenConfigNotRequiredOnDecrease() external {
-        uint256 tokenId = _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
+    function test_uniswapV4_pricingModuleScaleMismatch() external {
+        int24 tickLower = _getLowestValidTickLower();
+        int24 tickUpper = _getHighestValidTickUpper();
 
-        _setTokenConfig(_token0, IUniswapV4Facet.TokenKind.NONE, 0);
-        _setTokenConfig(_token1, IUniswapV4Facet.TokenKind.NONE, 0);
+        uint256 tokenId = _mint(tickLower, tickUpper);
 
-        // Withdrawals are never blocked, and tokens that are not configured are valued at par.
-        _assertDecreaseChargedAtUsdPrices(tokenId, 1e18, 1e18);
+        _setMaxSlippage(0.99e18);
+
+        address otherScaleModule = address(
+            new StablePricingModule(SPARK_PROXY, 1e24, IERC20Like(_token0).decimals())
+        );
+
+        _setPricingModule(_token0, otherScaleModule);
+
+        _assertAllOpsRevert(tokenId, tickLower, tickUpper, "UniswapV4Facet/scale-mismatch");
+
+        _setPricingModule(_token0, _pricingModules[_token0]);
+
+        _increase(tokenId);
+    }
+
+    function test_uniswapV4_pricingModuleZeroPriceReverts() external {
+        int24 tickLower = _getLowestValidTickLower();
+        int24 tickUpper = _getHighestValidTickUpper();
+
+        uint256 tokenId = _mint(tickLower, tickUpper);
+
+        _setMaxSlippage(0.99e18);
+
+        vm.mockCall(
+            _pricingModules[_token0],
+            abi.encodeCall(IPricingModule.currentPrice, ()),
+            abi.encode(uint256(0))
+        );
+
+        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/zero-price");
+
+        // Withdrawals use `lastPrice()` and are not blocked.
+        _assertDecreaseChargedAtPrices(
+            tokenId,
+            IPricingModule(_pricingModules[_token0]).lastPrice(),
+            IPricingModule(_pricingModules[_token1]).lastPrice()
+        );
+    }
+
+    function test_uniswapV4_pricingModuleNonDecreaseUsesCurrentPriceOnly() external {
+        int24 tickLower = _getLowestValidTickLower();
+        int24 tickUpper = _getHighestValidTickUpper();
+
+        _setMaxSlippage(0.99e18);
+
+        // Non-decrease operations call `currentPrice()` directly and do not depend on `lastPrice()`.
+        vm.mockCallRevert(_pricingModules[_token0], abi.encodeCall(IPricingModule.lastPrice, ()), "");
+        vm.mockCallRevert(_pricingModules[_token1], abi.encodeCall(IPricingModule.lastPrice, ()), "");
+
+        uint256 tokenId = _mint(tickLower, tickUpper);
+
+        _increase(tokenId);
+
+        uint128 amountIn = uint128(1_000 * _unit0);
+        _swap(_poolId, _token0, amountIn, _getLowestAmountOutMin(_token0, _token1, amountIn, 0.99e18));
     }
 
     // NOTE: External wrappers so that `vm.expectRevert` applies to the controller call and not to
@@ -589,6 +690,11 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         _increase(tokenId);
     }
 
+    function externalDecrease(uint256 tokenId) external {
+        vm.prank(allocator);
+        mainnetController.uniswapV4_decreasePosition(_poolId, tokenId, _liquidity, 0, 0);
+    }
+
     function externalSwap(address tokenIn, uint128 amountIn, uint128 amountOutMin) external {
         vm.prank(allocator);
         mainnetController.uniswapV4_swap(_poolId, tokenIn, amountIn, amountOutMin);
@@ -599,13 +705,13 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 /**
  * @dev Tests that only apply to pools where at least one token is an ERC4626 vault.
  */
-abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
+abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_PricingModules_TestBase {
 
     /**********************************************************************************************/
     /*** Aggregate rate limit tests                                                             ***/
     /**********************************************************************************************/
 
-    function test_uniswapV4_yieldBearing_aggregateRateLimitsInUsdValue() external {
+    function test_uniswapV4_yieldBearing_aggregateRateLimitsInValue() external {
         uint256 balance0 = IERC20Like(_token0).balanceOf(address(almProxy));
         uint256 balance1 = IERC20Like(_token1).balanceOf(address(almProxy));
 
@@ -617,20 +723,20 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         assertGt(amount0, 0);
         assertGt(amount1, 0);
 
-        uint256 usdValue = _getUsdValue(_token0, amount0) + _getUsdValue(_token1, amount1);
+        uint256 value = _getValue(_token0, amount0) + _getValue(_token1, amount1);
 
-        // Vault shares are valued at more than 1 USD each.
+        // Vault shares are valued at more than 1.0 of the denomination per whole share.
         assertGt(
-            usdValue,
-            _toNormalizedAmount(_token0, amount0) + _toNormalizedAmount(_token1, amount1)
+            value,
+            _toNormalizedAmount(_token0, amount0) * 1e18 + _toNormalizedAmount(_token1, amount1) * 1e18
         );
 
-        // Aggregate rate limit is charged in USD value (up to the rounding of `convertToAssets`),
-        // per-asset rate limits are charged in token amounts.
+        // Aggregate rate limit is charged in module value units, per-asset rate limits are
+        // charged in token amounts.
         assertApproxEqAbs(
-            100_000_000e18 - rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
-            usdValue,
-            2e12
+            100_000_000 * _SCALE - rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
+            value,
+            2e30
         );
 
         assertEq(100_000_000 * _unit0 - rateLimits.getCurrentRateLimit(_token0DepositLimitKey), amount0);
@@ -649,9 +755,9 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         assertGt(amount1, 0);
 
         assertApproxEqAbs(
-            100_000_000e18 - rateLimits.getCurrentRateLimit(_aggregateWithdrawLimitKey),
-            _getUsdValue(_token0, amount0) + _getUsdValue(_token1, amount1),
-            2e12
+            100_000_000 * _SCALE - rateLimits.getCurrentRateLimit(_aggregateWithdrawLimitKey),
+            _getValue(_token0, amount0) + _getValue(_token1, amount1),
+            2e30
         );
 
         assertEq(100_000_000 * _unit0 - rateLimits.getCurrentRateLimit(_token0WithdrawLimitKey), amount0);
@@ -659,66 +765,69 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
     }
 
     /**********************************************************************************************/
-    /*** Vault config tests                                                                     ***/
+    /*** Vault module config tests                                                              ***/
     /**********************************************************************************************/
 
-    function test_uniswapV4_yieldBearing_vaultCanNotBeConfiguredAsPegged() external {
-        vm.expectRevert("UniswapV4Facet/token-is-vault");
-        vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTokenConfig(_vault, uint8(IUniswapV4Facet.TokenKind.PEGGED), 0);
-    }
+    function test_uniswapV4_yieldBearing_vaultModuleScaleMismatch() external {
+        address wrongScaleAssetPricingModule = address(
+            new StablePricingModule(
+                SPARK_PROXY,
+                1e24,
+                IERC20Like(IERC4626Like(_vault).asset()).decimals()
+            )
+        );
 
-    function test_uniswapV4_yieldBearing_setTokenConfigRecordsUsdPrice() external {
-        skip(1 days);
-
-        _setTokenConfig(_vault, IUniswapV4Facet.TokenKind.VAULT, 0.1e18);
-
-        (
-            uint8   kind,
-            address asset,
-            uint256 refUsdPrice,
-            uint256 refTimestamp,
-            uint256 maxGrowthPerYear
-        ) = mainnetController.uniswapV4_getTokenConfig(_vault);
-
-        assertEq(kind,             uint8(IUniswapV4Facet.TokenKind.VAULT));
-        assertEq(asset,            IERC4626Like(_vault).asset());
-        assertEq(refUsdPrice,      _getUsdPrice(_vault));
-        assertEq(refTimestamp,     block.timestamp);
-        assertEq(maxGrowthPerYear, 0.1e18);
-
-        // The USD price of a whole share is above 1 USD, as the vault has accrued yield.
-        assertGt(refUsdPrice, 1e18);
-    }
-
-    function test_uniswapV4_yieldBearing_unconfiguredVaultValuedAtParOnDecrease() external {
-        uint256 tokenId = _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
-
-        _setTokenConfig(_vault, IUniswapV4Facet.TokenKind.NONE, 0);
-
-        _assertDecreaseChargedAtUsdPrices(
-            tokenId,
-            _vault == _token0 ? 1e18 : _getUsdPrice(_token0),
-            _vault == _token1 ? 1e18 : _getUsdPrice(_token1)
+        vm.expectRevert("VaultPricingModule/scale-mismatch");
+        new BoundedVaultPricingModule(
+            SPARK_PROXY,
+            _SCALE,
+            _vault,
+            wrongScaleAssetPricingModule,
+            _MAX_GROWTH_PER_YEAR
         );
     }
 
+    function test_uniswapV4_yieldBearing_moduleRecordsInitialRate() external {
+        skip(1 days);
+
+        BoundedVaultPricingModule module = new BoundedVaultPricingModule(
+            SPARK_PROXY,
+            _SCALE,
+            _vault,
+            _assetPricingModules[_vault],
+            0.1e18
+        );
+
+        assertEq(module.owner(),              SPARK_PROXY);
+        assertEq(module.scale(),              _SCALE);
+        assertEq(module.vault(),              _vault);
+        assertEq(module.assetPricingModule(), _assetPricingModules[_vault]);
+        assertEq(module.lastRate(),           _getLiveRate(_vault));
+        assertEq(module.refTimestamp(),       block.timestamp);
+        assertEq(module.maxGrowthPerYear(),   0.1e18);
+
+        // The price of a whole share is above 1.0 of the denomination, as the vault has accrued yield.
+        assertGt(module.lastPrice(), _SCALE / (10 ** IERC20Like(_vault).decimals()));
+    }
+
     /**********************************************************************************************/
-    /*** Reference USD price tests                                                              ***/
+    /*** Reference rate tests                                                                   ***/
     /**********************************************************************************************/
 
-    function test_uniswapV4_yieldBearing_refUsdPriceMovesUpOnMint() external {
-        uint256 refUsdPrice = _getRefUsdPrice(_vault);
+    function test_uniswapV4_yieldBearing_refRateMovesUpOnMint() external {
+        BoundedVaultPricingModule module = BoundedVaultPricingModule(_pricingModules[_vault]);
+
+        uint256 lastRate = module.lastRate();
 
         skip(1 days);
 
-        uint256 usdPrice = _getUsdPrice(_vault);
+        uint256 rate = _getLiveRate(_vault);
 
         // The vault has accrued yield.
-        assertGt(usdPrice, refUsdPrice);
+        assertGt(rate, lastRate);
 
-        vm.expectEmit(address(mainnetController));
-        emit IUniswapV4Facet.UniswapV4RefUsdPriceUpdated(_vault, usdPrice);
+        vm.expectEmit(address(module));
+        emit VaultPricingModule.RateCheckpointed(rate);
 
         // NOTE: Ticks away from the boundaries, so that the position remains valid as yield accrues.
         uint256 tokenId = _mint(
@@ -726,70 +835,76 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
             _getHighestValidTickUpper() - _TICK_RANGE / 2
         );
 
-        assertEq(_getRefUsdPrice(_vault),  usdPrice);
-        assertEq(_getRefTimestamp(_vault), block.timestamp);
+        assertEq(module.lastRate(),     rate);
+        assertEq(module.refTimestamp(), block.timestamp);
 
-        // The allowed USD price range is narrowed down to the current USD price.
-        ( uint256 minUsdPrice, uint256 maxUsdPrice ) = mainnetController.uniswapV4_getUsdPriceLimits(_vault);
+        // The allowed rate range is narrowed down to the current rate.
+        ( uint256 minRate, uint256 maxRate ) = module.getRateLimits();
 
-        assertEq(minUsdPrice, usdPrice);
-        assertEq(maxUsdPrice, usdPrice);
+        assertEq(minRate, rate);
+        assertEq(maxRate, rate);
 
-        // Decreasing does not move the reference USD price.
+        // Decreasing does not move the reference rate.
         skip(1 days);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_decreasePosition(_poolId, tokenId, _liquidity, 0, 0);
 
-        assertEq(_getRefUsdPrice(_vault),  usdPrice);
-        assertEq(_getRefTimestamp(_vault), block.timestamp - 1 days);
+        assertEq(module.lastRate(),     rate);
+        assertEq(module.refTimestamp(), block.timestamp - 1 days);
 
         // Increasing does.
         _increase(tokenId);
 
-        assertEq(_getRefUsdPrice(_vault),  _getUsdPrice(_vault));
-        assertEq(_getRefTimestamp(_vault), block.timestamp);
+        assertEq(module.lastRate(),     _getLiveRate(_vault));
+        assertEq(module.refTimestamp(), block.timestamp);
     }
 
-    function test_uniswapV4_yieldBearing_refUsdPriceMovesUpOnSwap() external {
+    function test_uniswapV4_yieldBearing_refRateMovesUpOnSwap() external {
+        BoundedVaultPricingModule module = BoundedVaultPricingModule(_pricingModules[_vault]);
+
         _setMaxSlippage(0.99e18);
 
         skip(1 days);
 
-        uint256 usdPrice = _getUsdPrice(_vault);
+        uint256 rate = _getLiveRate(_vault);
 
-        assertGt(usdPrice, _getRefUsdPrice(_vault));
+        assertGt(rate, module.lastRate());
 
         uint128 amountIn = uint128(1_000 * _unit1);
 
         _swap(_poolId, _token1, amountIn, _getLowestAmountOutMin(_token1, _token0, amountIn, 0.99e18));
 
-        assertEq(_getRefUsdPrice(_vault),  usdPrice);
-        assertEq(_getRefTimestamp(_vault), block.timestamp);
+        assertEq(module.lastRate(),     rate);
+        assertEq(module.refTimestamp(), block.timestamp);
     }
 
-    function test_uniswapV4_yieldBearing_refUsdPriceUnchangedWithoutYield() external {
-        uint256 refUsdPrice  = _getRefUsdPrice(_vault);
-        uint256 refTimestamp = _getRefTimestamp(_vault);
+    function test_uniswapV4_yieldBearing_refRateUnchangedWithoutYield() external {
+        BoundedVaultPricingModule module = BoundedVaultPricingModule(_pricingModules[_vault]);
+
+        uint256 lastRate     = module.lastRate();
+        uint256 refTimestamp = module.refTimestamp();
 
         skip(1 days);
 
         // The exchange rate did not change, so the growth allowance keeps accumulating.
-        _mockUsdPrice(_vault, refUsdPrice);
+        _mockRate(_vault, lastRate);
 
-        assertEq(_getUsdPrice(_vault), refUsdPrice);
+        assertEq(_getLiveRate(_vault), lastRate);
 
         _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
 
-        assertEq(_getRefUsdPrice(_vault),  refUsdPrice);
-        assertEq(_getRefTimestamp(_vault), refTimestamp);
+        assertEq(module.lastRate(),     lastRate);
+        assertEq(module.refTimestamp(), refTimestamp);
     }
 
     /**********************************************************************************************/
-    /*** Allowed USD price range tests                                                          ***/
+    /*** Allowed rate range tests                                                               ***/
     /**********************************************************************************************/
 
-    function test_uniswapV4_yieldBearing_usdPriceBelowRef() external {
+    function test_uniswapV4_yieldBearing_rateBelowRef() external {
+        BoundedVaultPricingModule module = BoundedVaultPricingModule(_pricingModules[_vault]);
+
         int24 tickLower = _getLowestValidTickLower();
         int24 tickUpper = _getHighestValidTickUpper();
 
@@ -797,30 +912,34 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         _setMaxSlippage(0.99e18);
 
-        uint256 refUsdPrice = _getRefUsdPrice(_vault);
+        uint256 lastRate   = module.lastRate();
+        uint256 lastPrice0 = IPricingModule(_pricingModules[_token0]).lastPrice();
+        uint256 lastPrice1 = IPricingModule(_pricingModules[_token1]).lastPrice();
 
         skip(1 days);
 
-        // The exchange rate drops just below the reference USD price, which is never accepted.
-        _mockUsdPrice(_vault, refUsdPrice - 1);
+        // The exchange rate drops just below the reference rate, which is never accepted.
+        _mockRate(_vault, lastRate - 1);
 
-        assertLt(_getUsdPrice(_vault), refUsdPrice);
+        assertLt(_getLiveRate(_vault), lastRate);
 
-        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/usd-price-out-of-bounds");
+        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "BoundedVaultPricingModule/rate-out-of-bounds");
 
-        // Withdrawals are never blocked, and are charged at the reference USD price.
-        _assertDecreaseChargedAtUsdPrices(tokenId, _getClampedUsdPrice(_token0), _getClampedUsdPrice(_token1));
+        // Withdrawals are never blocked, and are charged at the last checkpointed price.
+        _assertDecreaseChargedAtPrices(tokenId, lastPrice0, lastPrice1);
 
-        assertEq(_getClampedUsdPrice(_vault), refUsdPrice);
+        assertEq(module.lastRate(), lastRate);
 
-        // Reconfiguring the vault accepts the lower USD price.
-        _setDefaultTokenConfig(_vault);
-        _setDefaultTokenConfig(_other);
+        // Resetting the module's checkpoint accepts the lower rate.
+        vm.prank(SPARK_PROXY);
+        module.resetCheckpoint();
 
         _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
     }
 
-    function test_uniswapV4_yieldBearing_usdPriceAboveMax() external {
+    function test_uniswapV4_yieldBearing_rateAboveMax() external {
+        BoundedVaultPricingModule module = BoundedVaultPricingModule(_pricingModules[_vault]);
+
         int24 tickLower = _getLowestValidTickLower();
         int24 tickUpper = _getHighestValidTickUpper();
 
@@ -830,37 +949,43 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         skip(1 days);
 
-        ( , uint256 maxUsdPrice ) = mainnetController.uniswapV4_getUsdPriceLimits(_vault);
+        ( , uint256 maxRate ) = module.getRateLimits();
 
-        // The allowed USD price range has grown by `_MAX_GROWTH_PER_YEAR` over one day.
-        uint256 refUsdPrice = _getRefUsdPrice(_vault);
+        // The allowed rate range has grown by `_MAX_GROWTH_PER_YEAR` over one day.
+        uint256 lastRate = module.lastRate();
 
-        assertEq(maxUsdPrice, refUsdPrice + refUsdPrice * _MAX_GROWTH_PER_YEAR * 1 days / (1e18 * 365 days));
+        assertEq(
+            maxRate,
+            lastRate + FullMath.mulDiv(lastRate, _MAX_GROWTH_PER_YEAR * 1 days, 1e18 * 365 days)
+        );
 
         // Boundary is inclusive.
-        _mockUsdPrice(_vault, maxUsdPrice);
+        _mockRate(_vault, maxRate);
 
-        assertLe(_getUsdPrice(_vault), maxUsdPrice);
+        assertLe(_getLiveRate(_vault), maxRate);
 
         _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
 
-        assertEq(_getRefUsdPrice(_vault), _getUsdPrice(_vault));
+        assertEq(module.lastRate(), maxRate);
 
-        // Above the max USD price, all actions adding exposure revert.
+        uint256 lastPrice0 = IPricingModule(_pricingModules[_token0]).lastPrice();
+        uint256 lastPrice1 = IPricingModule(_pricingModules[_token1]).lastPrice();
+
+        // Above the max rate, all actions adding exposure revert.
         skip(1 days);
 
-        ( , maxUsdPrice ) = mainnetController.uniswapV4_getUsdPriceLimits(_vault);
+        ( , maxRate ) = module.getRateLimits();
 
-        _mockUsdPrice(_vault, maxUsdPrice + 1e12);
+        _mockRate(_vault, maxRate + 1);
 
-        assertGt(_getUsdPrice(_vault), maxUsdPrice);
+        assertGt(_getLiveRate(_vault), maxRate);
 
-        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/usd-price-out-of-bounds");
+        _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "BoundedVaultPricingModule/rate-out-of-bounds");
 
-        // Withdrawals are never blocked, and are charged at the max USD price.
-        assertEq(_getClampedUsdPrice(_vault), maxUsdPrice);
+        // Withdrawals are never blocked, and are charged at the last checkpointed price.
+        assertEq(module.lastPrice(), _vault == _token0 ? lastPrice0 : lastPrice1);
 
-        _assertDecreaseChargedAtUsdPrices(tokenId, _getClampedUsdPrice(_token0), _getClampedUsdPrice(_token1));
+        _assertDecreaseChargedAtPrices(tokenId, lastPrice0, lastPrice1);
     }
 
     function test_uniswapV4_yieldBearing_convertToAssetsReverts() external {
@@ -871,9 +996,9 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         _setMaxSlippage(0.99e18);
 
-        // Expected USD prices on withdrawal, i.e. the reference USD price for vaults.
-        uint256 usdPrice0 = _isVault[_token0] ? _getRefUsdPrice(_token0) : 1e18;
-        uint256 usdPrice1 = _isVault[_token1] ? _getRefUsdPrice(_token1) : 1e18;
+        // Expected prices on withdrawal, i.e. the last checkpointed prices.
+        uint256 lastPrice0 = IPricingModule(_pricingModules[_token0]).lastPrice();
+        uint256 lastPrice1 = IPricingModule(_pricingModules[_token1]).lastPrice();
 
         vm.mockCallRevert(_vault, abi.encodeWithSelector(IERC4626Like.convertToAssets.selector), "");
 
@@ -886,21 +1011,19 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         vm.expectRevert();
         this.externalSwap(_token1, uint128(1_000 * _unit1), 0);
 
-        // Withdrawals are never blocked, and are charged at the reference USD price.
-        _assertDecreaseChargedAtUsdPrices(tokenId, usdPrice0, usdPrice1);
+        // Withdrawals are never blocked, and are charged at the last checkpointed price.
+        _assertDecreaseChargedAtPrices(tokenId, lastPrice0, lastPrice1);
     }
 
     function test_uniswapV4_yieldBearing_manipulatedRateRejected() external {
-        ( uint256 numeratorBefore, uint256 denominatorBefore ) = _getUsdRatio();
+        ( uint256 numeratorBefore, uint256 denominatorBefore ) = _getRatio();
 
         // The vault rate is manipulated to double.
-        _mockUsdPrice(_vault, _getUsdPrice(_vault) * 2);
+        _mockRate(_vault, _getLiveRate(_vault) * 2);
 
-        // NOTE: The manipulation can also affect the rate of the other token (e.g. sUSDC is priced
-        //       via sUSDS), so the expected shift of the valid raw tick range is derived from the
-        //       change of the ratio of the USD prices: ~6931 ticks if only one token is
-        //       affected, ~0 if both are affected equally.
-        ( uint256 numeratorAfter, uint256 denominatorAfter ) = _getUsdRatio();
+        // NOTE: Derive the expected shift of the valid raw tick range from the change of the
+        //       price ratio: ~6931 ticks if only one token changes, ~0 if both change equally.
+        ( uint256 numeratorAfter, uint256 denominatorAfter ) = _getRatio();
 
         int24 expectedShift = TickMath.getTickAtSqrtPrice(
             uint160(
@@ -920,20 +1043,20 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         assertApproxEqAbs(tickLower, _fairTick + expectedShift - _TICK_RANGE, 2);
         assertApproxEqAbs(tickUpper, _fairTick + expectedShift + _TICK_RANGE, 2);
 
-        // The manipulated USD price is outside of the allowed range, so all actions are rejected.
-        vm.expectRevert("UniswapV4Facet/usd-price-out-of-bounds");
+        // The manipulated rate is outside of the allowed range, so all actions are rejected.
+        vm.expectRevert("BoundedVaultPricingModule/rate-out-of-bounds");
         this.externalMint(tickLower, tickUpper);
 
         _setMaxSlippage(0.99e18);
 
         uint128 amountIn = uint128(1_000 * 10 ** IERC20Like(_other).decimals());
 
-        vm.expectRevert("UniswapV4Facet/usd-price-out-of-bounds");
+        vm.expectRevert("BoundedVaultPricingModule/rate-out-of-bounds");
         this.externalSwap(_other, amountIn, 0);
 
-        // The position would have been accepted if the manipulated rate was configured.
-        _setDefaultTokenConfig(_token0);
-        _setDefaultTokenConfig(_token1);
+        // The position would have been accepted if the manipulated rate was checkpointed.
+        vm.prank(SPARK_PROXY);
+        BoundedVaultPricingModule(_pricingModules[_vault]).resetCheckpoint();
 
         _mint(tickLower, tickUpper);
     }
@@ -942,58 +1065,28 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
     /*** Vault helper functions                                                                 ***/
     /**********************************************************************************************/
 
-    // Base units of the underlying asset that one whole share of `vault` is worth at `usdPrice`
-    // (rounded down).
-    function _getAssetsForUsdPrice(address vault, uint256 usdPrice) internal view returns (uint256) {
-        return usdPrice * _getAssetUnit(vault) / 1e18;
-    }
-
-    // Mocks the exchange rate of one whole share of `vault` to be worth `usdPrice` (rounded down),
-    // as well as the amount of shares used by the facet to sample the USD price (1e18 whole
-    // shares), which is exact.
-    function _mockUsdPrice(address vault, uint256 usdPrice) internal {
-        uint256 unit = 10 ** IERC20Like(vault).decimals();
-
+    // Mocks the exchange rate sampled by `VaultPricingModule` (`1e36` base units of shares).
+    function _mockRate(address vault, uint256 rate) internal {
         vm.mockCall(
             vault,
-            abi.encodeCall(IERC4626Like.convertToAssets, (unit)),
-            abi.encode(_getAssetsForUsdPrice(vault, usdPrice))
+            abi.encodeCall(IERC4626Like.convertToAssets, (1e36)),
+            abi.encode(rate)
         );
-
-        vm.mockCall(
-            vault,
-            abi.encodeCall(IERC4626Like.convertToAssets, (unit * 1e18)),
-            abi.encode(usdPrice * _getAssetUnit(vault))
-        );
-    }
-
-    // USD price of one whole `token`, clamped to its allowed USD price range (as on withdrawal).
-    function _getClampedUsdPrice(address token) internal view returns (uint256) {
-        if (!_isVault[token]) return 1e18;
-
-        ( uint256 minUsdPrice, uint256 maxUsdPrice ) = mainnetController.uniswapV4_getUsdPriceLimits(token);
-
-        uint256 usdPrice = _getUsdPrice(token);
-
-        if (usdPrice < minUsdPrice) return minUsdPrice;
-        if (usdPrice > maxUsdPrice) return maxUsdPrice;
-
-        return usdPrice;
     }
 
     /**********************************************************************************************/
     /*** Swap max slippage tests                                                                ***/
     /**********************************************************************************************/
 
-    function test_uniswapV4_yieldBearing_swap_token0ToToken1_maxSlippageInUsdValue() external {
-        _test_swap_maxSlippageInUsdValue(_token0, _token1, 10_000 * _unit0);
+    function test_uniswapV4_yieldBearing_swap_token0ToToken1_maxSlippageInValue() external {
+        _test_swap_maxSlippageInValue(_token0, _token1, 10_000 * _unit0);
     }
 
-    function test_uniswapV4_yieldBearing_swap_token1ToToken0_maxSlippageInUsdValue() external {
-        _test_swap_maxSlippageInUsdValue(_token1, _token0, 10_000 * _unit1);
+    function test_uniswapV4_yieldBearing_swap_token1ToToken0_maxSlippageInValue() external {
+        _test_swap_maxSlippageInValue(_token1, _token0, 10_000 * _unit1);
     }
 
-    function _test_swap_maxSlippageInUsdValue(address tokenIn, address tokenOut, uint256 amountIn)
+    function _test_swap_maxSlippageInValue(address tokenIn, address tokenOut, uint256 amountIn)
         internal
     {
         vm.prank(SPARK_PROXY);
@@ -1001,16 +1094,19 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         uint128 amountOutMin = _getLowestAmountOutMin(tokenIn, tokenOut, amountIn, 0.999e18);
 
-        // The lowest valid `amountOutMin` is worth 99.9% of `amountIn` in USD terms...
+        // The lowest valid `amountOutMin` is worth 99.9% of `amountIn` in value terms...
         assertApproxEqRel(
-            _getUsdValue(tokenOut, amountOutMin),
-            _getUsdValue(tokenIn, amountIn) * 0.999e18 / 1e18,
+            _getValue(tokenOut, amountOutMin),
+            _getValue(tokenIn, amountIn) * 0.999e18 / 1e18,
             1e12
         );
 
         // ...which differs from 99.9% of `amountIn` in token terms, unless both tokens have the
-        // same USD price (e.g. sUSDS and sUSDC, which share the exchange rate of sUSDS).
-        if (_getUsdPrice(tokenIn) != _getUsdPrice(tokenOut)) {
+        // same whole-token value (e.g. sUSDS and sUSDC, if sharing the same exchange rate).
+        uint256 unitIn  = 10 ** IERC20Like(tokenIn).decimals();
+        uint256 unitOut = 10 ** IERC20Like(tokenOut).decimals();
+
+        if (_getValue(tokenIn, unitIn) != _getValue(tokenOut, unitOut)) {
             assertNotEq(
                 _toNormalizedAmount(tokenOut, amountOutMin),
                 _toNormalizedAmount(tokenIn, amountIn) * 0.999e18 / 1e18
@@ -1029,10 +1125,10 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 }
 
 /**************************************************************************************************/
-/*** USD-pegged / USD-pegged (existing pool, 6 and 18 decimals)                                 ***/
+/*** Pegged / Pegged (existing pool, 6 and 18 decimals)                                         ***/
 /**************************************************************************************************/
 
-contract MainnetController_UniswapV4_UsdPrice_USDT_USDS_Tests is UniswapV4_UsdPrice_TestBase {
+contract MainnetController_UniswapV4_PricingModules_USDT_USDS_Tests is UniswapV4_PricingModules_TestBase {
 
     function setUp() public override {
         super.setUp();
@@ -1042,9 +1138,9 @@ contract MainnetController_UniswapV4_UsdPrice_USDT_USDS_Tests is UniswapV4_UsdPr
         _setUpExistingPool(0xb54ece65cc2ddd3eaec0ad18657470fb043097220273d87368a062c7d4e59180);
     }
 
-    function test_uniswapV4_usdPrice_decimals() external view {
-        // Raw price of 1e12 USDS base units per USDT base unit is a USD price of 1, and underlying
-        // ticks are raw ticks, as neither token is a vault.
+    function test_uniswapV4_pricingModules_decimals() external view {
+        // Raw price of 1e12 USDS base units per USDT base unit is parity, and underlying ticks
+        // are raw ticks, as neither token is a vault.
         assertEq(_fairTick,           276_324);
         assertEq(_fairUnderlyingTick, 276_324);
     }
@@ -1052,10 +1148,10 @@ contract MainnetController_UniswapV4_UsdPrice_USDT_USDS_Tests is UniswapV4_UsdPr
 }
 
 /**************************************************************************************************/
-/*** ERC4626 / USD-pegged                                                                       ***/
+/*** ERC4626 / Pegged                                                                           ***/
 /**************************************************************************************************/
 
-contract MainnetController_UniswapV4_UsdPrice_SUSDS_USDT_Tests is UniswapV4_YieldBearing_Tests {
+contract MainnetController_UniswapV4_PricingModules_SUSDS_USDT_Tests is UniswapV4_YieldBearing_Tests {
 
     function setUp() public override {
         super.setUp();
@@ -1078,10 +1174,10 @@ contract MainnetController_UniswapV4_UsdPrice_SUSDS_USDT_Tests is UniswapV4_Yiel
         // sUSDS has accrued yield, so the same raw ticks are now a lower USDT per USDS price.
         assertGt(IERC4626Like(Ethereum.SUSDS).convertToAssets(1e18), rate * 1.04e18 / 1e18);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-price-too-low");
         this.externalMint(tickLower, tickUpper);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-price-too-low");
         this.externalIncrease(tokenId);
 
         // Without any governance action, the allowed raw tick range has moved with the rate.
@@ -1093,10 +1189,10 @@ contract MainnetController_UniswapV4_UsdPrice_SUSDS_USDT_Tests is UniswapV4_Yiel
 
         assertApproxEqAbs(newTickUpper - newTickLower, tickUpper - tickLower, 1);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-price-too-low");
         this.externalMint(newTickLower - 1, newTickUpper);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-price-too-high");
         this.externalMint(newTickLower, newTickUpper + 1);
 
         _mint(newTickLower, newTickUpper);
@@ -1108,16 +1204,16 @@ contract MainnetController_UniswapV4_UsdPrice_SUSDS_USDT_Tests is UniswapV4_Yiel
 /*** ERC4626 / ERC4626 (underlying assets with 18 and 6 decimals)                               ***/
 /**************************************************************************************************/
 
-contract MainnetController_UniswapV4_UsdPrice_SUSDS_SUSDC_Tests is UniswapV4_YieldBearing_Tests {
+contract MainnetController_UniswapV4_PricingModules_SUSDS_SUSDC_Tests is UniswapV4_YieldBearing_Tests {
 
     function setUp() public override {
         super.setUp();
 
         _setUpTokens(Ethereum.SUSDS, true, Ethereum.SUSDC, true);
 
-        // NOTE: The exchange rate of sUSDC is derived from `sUSDS.convertToAssets(1e18)`, so
-        //       mocking the rate of one whole sUSDS (as the tests do for `_vault`) would also move
-        //       the rate of one whole sUSDC, but not the rate of other amounts of sUSDC.
+        // NOTE: The exchange rate of sUSDC is derived from `sUSDS.convertToAssets(...)`, so
+        //       mocking `sUSDS.convertToAssets(1e36)` would also move sUSDC's rate, whereas mocking
+        //       `sUSDC.convertToAssets(1e36)` keeps them independent.
         _vault = _token1;
         _other = _token0;
 
@@ -1127,10 +1223,10 @@ contract MainnetController_UniswapV4_UsdPrice_SUSDS_SUSDC_Tests is UniswapV4_Yie
 }
 
 /**************************************************************************************************/
-/*** USD-pegged / SparkVault V2 (6 decimal shares and asset)                                    ***/
+/*** Pegged / SparkVault V2 (6 decimal shares and asset)                                        ***/
 /**************************************************************************************************/
 
-contract MainnetController_UniswapV4_UsdPrice_USDT_SKYUSDT_Tests is UniswapV4_YieldBearing_Tests {
+contract MainnetController_UniswapV4_PricingModules_USDT_SKYUSDT_Tests is UniswapV4_YieldBearing_Tests {
 
     function setUp() public override {
         super.setUp();
@@ -1150,7 +1246,7 @@ contract MainnetController_UniswapV4_UsdPrice_USDT_SKYUSDT_Tests is UniswapV4_Yi
 /*** ERC4626 / SparkVault V2 (underlying assets with 18 and 6 decimals)                         ***/
 /**************************************************************************************************/
 
-contract MainnetController_UniswapV4_UsdPrice_SUSDS_SKYUSDT_Tests is UniswapV4_YieldBearing_Tests {
+contract MainnetController_UniswapV4_PricingModules_SUSDS_SKYUSDT_Tests is UniswapV4_YieldBearing_Tests {
 
     function setUp() public override {
         super.setUp();
