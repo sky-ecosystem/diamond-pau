@@ -138,7 +138,7 @@ contract for role checks. The following roles are defined:
 
 ## Facets
 
-The system uses a facet-based architecture where each protocol integration is encapsulated in its own facet. All facets extend `Facet` (the abstract base contract), which provides the `onlyRole` modifier and inherits `ControllerSharedStorage` and `ReentrancyGuardUpgradeable` for reentrancy protection and shared state access (proxy, rate limits, access controls). Each facet has its own ERC-7201 namespaced storage domain and is wired to the Controller via dispatch configuration. Which facets are active depends on the deployment (e.g., a mainnet deployment may have different facets than an L2 deployment).
+The system uses a facet-based architecture where each protocol integration is encapsulated in its own facet. All facets extend `Facet` (the abstract base contract), which provides the `onlyRole` modifier and inherits `ControllerSharedStorage` and `ReentrancyGuardUpgradeable` for reentrancy protection and shared state access (proxy, rate limits, access controls). Each facet has its own ERC-7201 namespaced storage domain and is wired to the Controller via dispatch configuration. The one exception is `FacetRemoverFacet`, which has no domain of its own and instead writes to the Controller's storage domain in order to remove integrations. Which facets are active depends on the deployment (e.g., a mainnet deployment may have different facets than an L2 deployment).
 
 | Facet                | Purpose                                        |
 | -------------------- | ---------------------------------------------- |
@@ -152,6 +152,7 @@ The system uses a facet-based architecture where each protocol integration is en
 | `ERC4626Facet`       | ERC-4626 vault deposit/withdraw                |
 | `ERC7540Facet`       | ERC-7540 async vault interactions              |
 | `EthenaFacet`        | Ethena USDe/sUSDe operations                   |
+| `FacetRemoverFacet`  | Non-admin removal of other integrations        |
 | `FarmFacet`          | SPK farming deposit/withdraw                   |
 | `LayerZeroFacet`     | LayerZero v2 cross-chain messaging             |
 | `MapleFacet`         | Maple token redemptions                        |

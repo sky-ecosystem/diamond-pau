@@ -13,6 +13,7 @@ import { DAIUSDSFacet }       from "../../src/facets/dai-usds/DAIUSDSFacet.sol";
 import { ERC4626Facet }       from "../../src/facets/erc4626/ERC4626Facet.sol";
 import { ERC7540Facet }       from "../../src/facets/erc7540/ERC7540Facet.sol";
 import { EthenaFacet }        from "../../src/facets/ethena/EthenaFacet.sol";
+import { FacetRemoverFacet }  from "../../src/facets/facet-remover/FacetRemoverFacet.sol";
 import { FarmFacet }          from "../../src/facets/farm/FarmFacet.sol";
 import { LayerZeroFacet }     from "../../src/facets/layer-zero/LayerZeroFacet.sol";
 import { MapleFacet }         from "../../src/facets/maple/MapleFacet.sol";
@@ -48,6 +49,7 @@ contract FacetVersions_Tests is Test {
     ERC4626Facet       internal erc4626Facet;
     ERC7540Facet       internal erc7540Facet;
     EthenaFacet        internal ethenaFacet;
+    FacetRemoverFacet  internal facetRemoverFacet;
     FarmFacet          internal farmFacet;
     LayerZeroFacet     internal layerZeroFacet;
     MapleFacet         internal mapleFacet;
@@ -80,6 +82,7 @@ contract FacetVersions_Tests is Test {
         erc4626Facet       = new ERC4626Facet();
         erc7540Facet       = new ERC7540Facet();
         ethenaFacet        = new EthenaFacet(MOCK_ADDRESS, MOCK_ADDRESS, MOCK_ADDRESS, MOCK_ADDRESS);
+        facetRemoverFacet  = new FacetRemoverFacet();
         farmFacet          = new FarmFacet();
         layerZeroFacet     = new LayerZeroFacet();
         mapleFacet         = new MapleFacet();
@@ -113,6 +116,7 @@ contract FacetVersions_Tests is Test {
         assertEq(erc4626Facet.VERSION(),       "1.0.0");
         assertEq(erc7540Facet.VERSION(),       "1.0.0");
         assertEq(ethenaFacet.VERSION(),        "1.0.0");
+        assertEq(facetRemoverFacet.VERSION(),  "1.0.0");
         assertEq(farmFacet.VERSION(),          "1.0.0");
         assertEq(layerZeroFacet.VERSION(),     "1.0.0");
         assertEq(mapleFacet.VERSION(),         "1.0.0");

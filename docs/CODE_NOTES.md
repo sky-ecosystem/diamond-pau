@@ -89,6 +89,7 @@ Additionally, some core contracts use Solidity custom errors (not string-prefix 
 | `CentrifugeFacet/`    | Centrifuge vault operations         |
 | `CurveFacet/`         | Curve pool operations               |
 | `ERC4626Facet/`       | ERC-4626 vault operations           |
+| `FacetRemoverFacet/`  | Non-admin integration removal     |
 | `LayerZeroFacet/`     | LayerZero V2 bridging operations    |
 | `MapleFacet/`         | Maple redemption operations         |
 | `OTCFacet/`           | OTC swap operations                 |
