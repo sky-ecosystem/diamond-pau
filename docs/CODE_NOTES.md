@@ -112,14 +112,32 @@ Facets without custom error messages (use only rate limit reverts): `DAIUSDSFace
 
 ## Slippage Checks
 
-All swap and liquidity operations require `maxSlippage != 0`. Each facet enforces this with its own prefix:
+All swap and liquidity operations require a nonzero max slippage. Each facet enforces this with its own prefix:
 
 ```solidity
 require(maxSlippage != 0, "CurveFacet/max-slippage-not-set");
 require(maxSlippage != 0, "AaveFacet/max-slippage-not-set");
 require(maxSlippage != 0, "AaveV4Facet/max-slippage-not-set");
+require(maxSlippage != 0, "UniswapV3Facet/max-slippage-not-set");
+require(swapMaxSlippage != 0, "UniswapV3Facet/swap-max-slippage-not-set");
 require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
 ```
+
+`UniswapV3Facet` keeps two per-pool values. `maxSlippage` bounds the caller's add-liquidity and remove-liquidity minimums. `swapMaxSlippage` bounds swap output against a 1:1 rate between the pool tokens, adjusted for decimals, and reverts with `UniswapV3Facet/amount-out-below-bound`:
+
+```solidity
+require(
+    amountOut >= FullMath.mulDiv(
+        amountSpent * 10 ** IERC20Like(tokenOut).decimals()
+            / 10 ** IERC20Like(tokenIn).decimals(),
+        swapMaxSlippage,
+        1e18
+    ),
+    "UniswapV3Facet/amount-out-below-bound"
+);
+```
+
+In a depeg, a swap that buys the depegged token can still lose up to the size of the depeg.
 
 **Rationale:** Zero slippage would disable protection, allowing arbitrarily bad trades by compromised allocators.
 

@@ -127,7 +127,7 @@ contract FacetVersions_Tests is Test {
         assertEq(superstateFacet.VERSION(),    "1.0.0");
         assertEq(swapAssetFacet.VERSION(),     "1.0.0");
         assertEq(transferAssetFacet.VERSION(), "1.0.0");
-        assertEq(uniswapV3Facet.VERSION(),     "1.0.0");
+        assertEq(uniswapV3Facet.VERSION(),     "1.1.0");
         assertEq(uniswapV4Facet.VERSION(),     "1.0.0");
         assertEq(usdsFacet.VERSION(),          "1.0.0");
         assertEq(weethFacet.VERSION(),         "1.0.0");

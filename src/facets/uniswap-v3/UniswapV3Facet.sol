@@ -146,8 +146,9 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
 
     /// @custom:storage-location erc7201:sky.pau.storage.UniswapV3Facet.v1
     struct FacetStorage {
-        mapping (address pool => uint256    maxSlippage) maxSlippages;  // 1e18 precision
-        mapping (address pool => PoolParams params)      poolParams;
+        mapping (address pool => uint256    maxSlippage)     maxSlippages;      // 1e18 precision
+        mapping (address pool => PoolParams params)          poolParams;
+        mapping (address pool => uint256    swapMaxSlippage) swapMaxSlippages;  // 1e18 precision
     }
 
     // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV3Facet.v1")) - 1)) & ~bytes32(uint256(0xff))
@@ -180,7 +181,7 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
     int24 public constant override MAX_TICK = 887_272;
 
     /// @inheritdoc IFacet
-    string public constant override VERSION = "1.0.0";
+    string public constant override VERSION = "1.1.0";
 
     /**********************************************************************************************/
     /*** Declarations                                                                           ***/
@@ -218,6 +219,21 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         require(pool != address(0), "UniswapV3Facet/pool-zero-address");
 
         emit UniswapV3MaxSlippageSet(pool, _getFacetStorage().maxSlippages[pool] = maxSlippage);
+    }
+
+    /// @inheritdoc IUniswapV3Facet
+    function setSwapMaxSlippage(address pool, uint256 swapMaxSlippage)
+        external
+        override
+        nonReentrant
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        require(pool != address(0), "UniswapV3Facet/pool-zero-address");
+
+        emit UniswapV3SwapMaxSlippageSet(
+            pool,
+            _getFacetStorage().swapMaxSlippages[pool] = swapMaxSlippage
+        );
     }
 
     /// @inheritdoc IUniswapV3Facet
@@ -313,11 +329,16 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         onlyRole(ALLOCATOR_ROLE)
         returns (uint256 amountOut)
     {
-        PoolParams storage poolParams = _getFacetStorage().poolParams[pool];
+        FacetStorage storage $          = _getFacetStorage();
+        PoolParams   storage poolParams = $.poolParams[pool];
+
+        uint256 swapMaxSlippage = $.swapMaxSlippages[pool];
 
         require(tickDelta <= poolParams.swapMaxTickDelta, "UniswapV3Facet/invalid-max-tick-delta");
         require(poolParams.twapSecondsAgo != 0,           "UniswapV3Facet/zero-twap-seconds");
         require(minAmountOut > 0,                         "UniswapV3Facet/min-amount-not-set");
+
+        require(swapMaxSlippage != 0, "UniswapV3Facet/swap-max-slippage-not-set");
 
         _approve(tokenIn, router, amountIn);
 
@@ -325,17 +346,33 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
 
         uint256 startingBalance = IERC20Like(tokenIn).balanceOf(proxy);
 
-        amountOut = _swap({
-            pool         : pool,
-            tokenIn      : tokenIn,
-            amountIn     : amountIn,
-            minAmountOut : minAmountOut,
-            tickDelta    : tickDelta
-        });
+        uint256 amountSpent;
 
-        require(amountOut >= minAmountOut, "UniswapV3Facet/min-amount-out-not-met");
+        {
+            address tokenOut;
 
-        uint256 amountSpent = startingBalance - IERC20Like(tokenIn).balanceOf(proxy);
+            ( amountOut, tokenOut ) = _swap({
+                pool         : pool,
+                tokenIn      : tokenIn,
+                amountIn     : amountIn,
+                minAmountOut : minAmountOut,
+                tickDelta    : tickDelta
+            });
+
+            require(amountOut >= minAmountOut, "UniswapV3Facet/min-amount-out-not-met");
+
+            amountSpent = startingBalance - IERC20Like(tokenIn).balanceOf(proxy);
+
+            require(
+                amountOut >= FullMath.mulDiv(
+                    amountSpent * 10 ** IERC20Like(tokenOut).decimals()
+                        / 10 ** IERC20Like(tokenIn).decimals(),
+                    swapMaxSlippage,
+                    1e18
+                ),
+                "UniswapV3Facet/amount-out-below-bound"
+            );
+        }
 
         // Clear approvals of dust.
         _approve(tokenIn, router, 0);
@@ -516,6 +553,11 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
     }
 
     /// @inheritdoc IUniswapV3Facet
+    function getSwapMaxSlippage(address pool) external view override returns (uint256) {
+        return _getFacetStorage().swapMaxSlippages[pool];
+    }
+
+    /// @inheritdoc IUniswapV3Facet
     function getSwapRateLimitKey(address pool, address token)
         public
         pure
@@ -562,13 +604,12 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         uint24  tickDelta
     )
         internal
-        returns (uint256 amountOut)
+        returns (uint256 amountOut, address tokenOut)
     {
-        (
-            address tokenOut,
-            uint160 sqrtPriceLimitX96,
-            uint24  fee
-        ) = _getPoolData(pool, tokenIn, tickDelta);
+        uint160 sqrtPriceLimitX96;
+        uint24  fee;
+
+        ( tokenOut, sqrtPriceLimitX96, fee ) = _getPoolData(pool, tokenIn, tickDelta);
 
         bytes memory callData = _getSwapCallData({
             tokenIn           : tokenIn,
@@ -585,7 +626,7 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
 
         IALMProxy(proxy).doCall(router, callData);
 
-        return IERC20Like(tokenOut).balanceOf(proxy) - startingBalance;
+        amountOut = IERC20Like(tokenOut).balanceOf(proxy) - startingBalance;
     }
 
     function _getSwapCallData(

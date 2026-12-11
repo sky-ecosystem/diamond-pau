@@ -31,6 +31,29 @@ interface IERC721Like {
 
 }
 
+contract MockSwapRouter {
+
+    uint256 internal _amountSpent;
+    uint256 internal _amountOut;
+
+    function setAmounts(uint256 amountSpent, uint256 amountOut) external {
+        _amountSpent = amountSpent;
+        _amountOut   = amountOut;
+    }
+
+    function exactInputSingle(ISwapRouter.ExactInputSingleParams calldata params)
+        external
+        payable
+        returns (uint256)
+    {
+        SafeERC20.safeTransferFrom(IERC20OZ(params.tokenIn), msg.sender, address(this), _amountSpent);
+        SafeERC20.safeTransfer(IERC20OZ(params.tokenOut), params.recipient, _amountOut);
+
+        return _amountOut;
+    }
+
+}
+
 abstract contract UniswapV3_TestBase is ForkTestBase {
 
     address constant UNISWAP_V3_USDC_USDT_POOL = 0x3416cF6C708Da44DB2624D63ea0AAef7113527C6;
@@ -173,6 +196,7 @@ abstract contract UniswapV3_TestBase is ForkTestBase {
 
         // Set a higher slippage to allow for successes
         mainnetController.uniswapV3_setMaxSlippage(_getPool(), 0.98e18);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.98e18);
 
         // All trades must have no more than 200 ticks impact on the pool. For most stablecoin pools, a tick is 1bps
         mainnetController.uniswapV3_setMaxTickDelta(_getPool(), 200);
@@ -370,6 +394,38 @@ contract MainnetController_UniswapV3_Swap_Tests is UniswapV3_TestBase {
             200
         );
         vm.stopPrank();
+    }
+
+    function test_swapUniswapV3_swapMaxSlippageNotSet() public {
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 0);
+        vm.stopPrank();
+
+        assertEq(mainnetController.uniswapV3_getMaxSlippage(_getPool()), 0.98e18);
+
+        vm.startPrank(allocator);
+        vm.expectRevert("UniswapV3Facet/swap-max-slippage-not-set");
+        mainnetController.uniswapV3_swap(
+            _getPool(),
+            address(token0),
+            100_000e6,
+            1,
+            200
+        );
+        vm.stopPrank();
+    }
+
+    function test_swapUniswapV3_maxSlippageNotSet() public {
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setMaxSlippage(_getPool(), 0);
+        vm.stopPrank();
+
+        uint256 amountIn = 250_000e6;
+        _fundProxy(amountIn, 0);
+
+        uint256 amountOut = _swap(address(token0), amountIn, amountIn * 999/1000);
+
+        assertEq(amountOut, 249_932.354229e6);
     }
 
     function test_swapUniswapV3_minAmountOutNotMet() public {
@@ -580,9 +636,9 @@ contract MainnetController_UniswapV3_Swap_Tests is UniswapV3_TestBase {
     function test_swapUniswapV3_whenNotAllTokensInAreUsed() public {
         bytes32 swapKey = _getSwapKey(address(token0));
 
-        // Set maxSlippage to near 0, and set infinite rate limit
+        // Set swapMaxSlippage to near 0, and set infinite rate limit
         vm.startPrank(Ethereum.SPARK_PROXY);
-        mainnetController.uniswapV3_setMaxSlippage(_getPool(), 1);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 1);
 
         rateLimits.setRateLimitData(
             swapKey,
@@ -786,6 +842,169 @@ contract MainnetController_UniswapV3_USDCUSDT_E2ETests is UniswapV3_E2ETestBase 
         vm.stopPrank();
 
         _e2eSwapUniswapV3(swapAmount, usdt, usdc, _getSwapKey(address(usdt)));
+    }
+
+    function test_e2e_swapUniswapV3_USDCToUSDT_tightSwapMaxSlippage() public {
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        rateLimits.setRateLimitData(_getSwapKey(address(usdc)), 5_000_000e6, uint256(5_000_000e6) / 1 days);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.999e18);
+        vm.stopPrank();
+
+        _e2eSwapUniswapV3(5_000_000e6, usdc, usdt, _getSwapKey(address(usdc)));
+    }
+
+    function test_e2e_swapUniswapV3_USDTToUSDC_tightSwapMaxSlippage() public {
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        rateLimits.setRateLimitData(_getSwapKey(address(usdt)), 5_000_000e6, uint256(5_000_000e6) / 1 days);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.999e18);
+        vm.stopPrank();
+
+        _e2eSwapUniswapV3(5_000_000e6, usdt, usdc, _getSwapKey(address(usdt)));
+    }
+
+}
+
+abstract contract UniswapV3_MockRouter_TestBase is UniswapV3_TestBase {
+
+    function setUp() public virtual override {
+        super.setUp();
+
+        vm.etch(UNISWAP_V3_ROUTER, address(new MockSwapRouter()).code);
+
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.999e18);
+        vm.stopPrank();
+    }
+
+    function _mockSwapResult(address tokenOut, uint256 amountSpent, uint256 amountOut) internal {
+        MockSwapRouter(UNISWAP_V3_ROUTER).setAmounts(amountSpent, amountOut);
+
+        deal(tokenOut, UNISWAP_V3_ROUTER, amountOut);
+    }
+
+}
+
+contract MainnetController_UniswapV3_DAIUSDC_MinAmountOutTests is UniswapV3_MockRouter_TestBase {
+
+    function _getPool() internal pure override returns (address) {
+        return UNISWAP_V3_DAI_USDC_POOL;
+    }
+
+    function test_swapUniswapV3_amountOutBelowBound_daiToUsdcBoundary() public {
+        uint256 amountIn  = 1_000_000e18;
+        uint256 threshold = 999_000e6;
+
+        deal(address(dai), address(almProxy), amountIn);
+
+        _mockSwapResult(address(usdc), amountIn, threshold - 1);
+
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        _swap(address(dai), amountIn, 1);
+
+        _mockSwapResult(address(usdc), amountIn, threshold);
+
+        _swap(address(dai), amountIn, 1);
+    }
+
+    function test_swapUniswapV3_amountOutBelowBound_usdcToDaiBoundary() public {
+        uint256 amountIn  = 1_000_000e6;
+        uint256 threshold = 999_000e18;
+
+        deal(address(usdc), address(almProxy), amountIn);
+
+        _mockSwapResult(address(dai), amountIn, threshold - 1);
+
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        _swap(address(usdc), amountIn, 1);
+
+        _mockSwapResult(address(dai), amountIn, threshold);
+
+        _swap(address(usdc), amountIn, 1);
+    }
+
+    function test_swapUniswapV3_amountOutBelowBound_roundsDownBoundary() public {
+        uint256 amountIn  = 123_456.789123456789123456e18;
+        uint256 threshold = 123_333.332333e6;
+
+        deal(address(dai), address(almProxy), amountIn);
+
+        _mockSwapResult(address(usdc), amountIn, threshold - 1);
+
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        _swap(address(dai), amountIn, 1);
+
+        _mockSwapResult(address(usdc), amountIn, threshold);
+
+        _swap(address(dai), amountIn, 1);
+    }
+
+    function test_swapUniswapV3_amountOutBelowBound_ignoresMaxSlippage() public {
+        uint256 amountIn  = 400_000e18;
+        uint256 threshold = 399_600e6;
+
+        deal(address(dai), address(almProxy), 2 * amountIn);
+
+        vm.prank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setMaxSlippage(_getPool(), 1);
+
+        _mockSwapResult(address(usdc), amountIn, threshold - 1);
+
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        _swap(address(dai), amountIn, 1);
+
+        vm.prank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setMaxSlippage(_getPool(), 1e18);
+
+        _mockSwapResult(address(usdc), amountIn, threshold);
+
+        _swap(address(dai), amountIn, 1);
+
+        vm.prank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setMaxSlippage(_getPool(), 0);
+
+        _mockSwapResult(address(usdc), amountIn, threshold);
+
+        _swap(address(dai), amountIn, 1);
+    }
+
+    function test_swapUniswapV3_amountOutBelowBound_partialFillBoundary() public {
+        uint256 amountIn    = 1_000_000e18;
+        uint256 amountSpent = 500_000e18;
+        uint256 threshold   = 499_500e6;
+
+        deal(address(dai), address(almProxy), amountIn);
+
+        _mockSwapResult(address(usdc), amountSpent, threshold - 1);
+
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        _swap(address(dai), amountIn, 1);
+
+        _mockSwapResult(address(usdc), amountSpent, threshold);
+
+        _swap(address(dai), amountIn, 1);
+    }
+
+}
+
+contract MainnetController_UniswapV3_USDCUSDT_MinAmountOutTests is UniswapV3_MockRouter_TestBase {
+
+    function _getPool() internal pure override returns (address) {
+        return UNISWAP_V3_USDC_USDT_POOL;
+    }
+
+    function test_swapUniswapV3_minAmountOutAtFlooredQuote() public {
+        uint256 amountIn     = 987_654.321011e6;
+        uint256 minAmountOut = amountIn * 999 / 1000;
+
+        assertEq(minAmountOut, 986_666.666689e6);
+
+        deal(address(usdc), address(almProxy), amountIn);
+
+        _mockSwapResult(address(usdt), amountIn, minAmountOut);
+
+        uint256 amountOut = _swap(address(usdc), amountIn, minAmountOut);
+
+        assertEq(amountOut, minAmountOut);
     }
 
 }
@@ -2530,6 +2749,30 @@ contract MainnetController_UniswapV3_RemoveLiquidity_USDCUSDT_E2ETests is Uniswa
         );
     }
 
+    function test_e2e_addRemoveLiquidityUniswapV3_usdcUsdt_ignoresSwapMaxSlippage() public {
+        vm.prank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 0);
+
+        vm.warp(block.timestamp + 1 days);
+
+        (tokenId, totalLiquidity, amount0Added, amount1Added) = _addLiquidity(
+            500_000e6,
+            500_000e6,
+            IUniswapV3Facet.Ticks(-100, 100)
+        );
+
+        vm.prank(Ethereum.SPARK_PROXY);
+        mainnetController.uniswapV3_setSwapMaxSlippage(_getPool(), 1e18);
+
+        _removeLiquidityAndValidate(
+            tokenId,
+            totalLiquidity,
+            amount0Added * 9999/10000,
+            amount1Added * 9999/10000,
+            _getKeys()
+        );
+    }
+
     function test_e2e_removeLiquidityUniswapV3_usdcUsdt_allLiquidity() public {
         vm.expectEmit(address(mainnetController));
         emit IUniswapV3Facet.UniswapV3RemoveLiquidity(
@@ -2580,7 +2823,7 @@ contract MainnetController_UniswapV3_Swap_SandwichAttackTest is UniswapV3_TestBa
         vm.startPrank(Ethereum.SPARK_PROXY);
         rateLimits.setUnlimitedRateLimitData(swapKey);
         // Allow up to ~1% local slippage
-        mainnetController.uniswapV3_setMaxSlippage(pool, 0.99e18);
+        mainnetController.uniswapV3_setSwapMaxSlippage(pool, 0.99e18);
         // Allow a moderate max tick move per swap.
         mainnetController.uniswapV3_setMaxTickDelta(pool, 500);
         vm.stopPrank();

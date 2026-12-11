@@ -73,12 +73,12 @@ Uniswap V3 operations use several rate limit keys per pool:
 Uniswap V3 operations use different slippage models depending on the operation:
 
 - **`addLiquidity` (mint and increase) and `removeLiquidity`:** Require the per-pool `maxSlippage` to be configured (cannot be zero). For add-liquidity, caller-supplied `min.amount0` / `min.amount1` are validated against TWAP-derived expected amounts before execution. For remove-liquidity, the same minimums are checked against the amounts actually received after execution.
-- **`swap`:** Does not check `maxSlippage`. Requires a nonzero caller-supplied `minAmountOut` and uses a TWAP-derived `sqrtPriceLimitX96` bounded by the per-pool `swapMaxTickDelta` as the on-chain price boundary.
+- **`swap`:** Requires the per-pool `swapMaxSlippage` to be configured (cannot be zero), and does not use `maxSlippage`. Requires a nonzero caller-supplied `minAmountOut` and uses a TWAP-derived `sqrtPriceLimitX96` bounded by the per-pool `swapMaxTickDelta` as the on-chain price boundary. After execution, the output must be at least the input actually spent, converted 1:1 to the output token's decimals and scaled by `swapMaxSlippage`, or the swap reverts with `UniswapV3Facet/amount-out-below-bound`. This relies on the 1:1 equal-value assumption between the pool's tokens; in a depeg, buying the depegged token can still lose up to the size of the depeg.
 
 ### Requirements
 
 - Onboarded pools should be limited to those with 1:1 stablecoin pairs.
-- Tick bounds and TWAP seconds must be configured before operations
+- Tick bounds and TWAP seconds must be configured before operations, `maxSlippage` before adding or removing liquidity, and `swapMaxSlippage` before swaps
 - The ALMProxy must own the NFT position for increase/decrease operations
 - Uses the pool's built-in TWAP oracle for price validation on swaps and liquidity additions, unlike V4 which does not rely on TWAP
 
