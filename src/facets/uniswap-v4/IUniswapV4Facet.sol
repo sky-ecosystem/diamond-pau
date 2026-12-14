@@ -15,9 +15,9 @@ interface IUniswapV4Facet is IFacet {
     /**********************************************************************************************/
 
     struct TickLimits {
-        int24  tickLowerMin;
-        int24  tickUpperMax;
-        uint24 maxTickSpacing;
+        uint256 tickLowerMinPrice;  // Min price at the lower tick, relative to fair (1e18 = parity)
+        uint256 tickUpperMaxPrice;  // Max price at the upper tick, relative to fair (1e18 = parity)
+        uint24  maxTickSpacing;
     }
 
     /**********************************************************************************************/
@@ -101,17 +101,24 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Emitted when tick limits for a pool are updated.
-     * @param  poolId         Uniswap V4 pool identifier.
-     * @param  tickLowerMin   Minimum allowed lower tick for positions.
-     * @param  tickUpperMax   Maximum allowed upper tick for positions.
-     * @param  maxTickSpacing Maximum allowed tick spacing between lower and upper.
+     * @param  poolId            Uniswap V4 pool identifier.
+     * @param  tickLowerMinPrice Minimum allowed price (1e18 = parity) at the lower tick.
+     * @param  tickUpperMaxPrice Maximum allowed price (1e18 = parity) at the upper tick.
+     * @param  maxTickSpacing    Maximum allowed tick spacing between lower and upper.
      */
     event UniswapV4TickLimitsSet(
         bytes32 indexed poolId,
-        int24           tickLowerMin,
-        int24           tickUpperMax,
+        uint256         tickLowerMinPrice,
+        uint256         tickUpperMaxPrice,
         uint24          maxTickSpacing
     );
+
+    /**
+     * @notice Emitted when the pricing module of a token is set.
+     * @param  token  Address of the token.
+     * @param  module Address of the pricing module (zero address if the token was unset).
+     */
+    event UniswapV4PricingModuleSet(address indexed token, address indexed module);
 
     /**********************************************************************************************/
     /*** Interactive Functions                                                                  ***/
@@ -178,16 +185,36 @@ interface IUniswapV4Facet is IFacet {
     function setMaxSlippage(bytes32 poolId, uint256 maxSlippage) external;
 
     /**
+     * @notice Sets the pricing module of a token, used by all pools and swaps.
+     * @dev    There is no fallback: a token without a pricing module can not be used to mint,
+     *         increase or swap, nor to decrease a position. All tokens in a pool must have
+     *         pricing modules with the same denomination and `scale()`, which is only partially
+     *         enforced (`scale()` equality is checked when used).
+     * @param  token  Address of the token.
+     * @param  module Address of the pricing module, or the zero address to unset the token.
+     */
+    function setPricingModule(address token, address module) external;
+
+    /**
      * @notice Sets the tick limits for liquidity positions on a pool.
-     * @param  poolId         Uniswap V4 pool identifier.
-     * @param  tickLowerMin   Minimum allowed lower tick.
-     * @param  tickUpperMax   Maximum allowed upper tick.
-     * @param  maxTickSpacing Maximum allowed tick spacing between bounds.
+     * @dev    `tickLowerMinPrice` and `tickUpperMaxPrice` are prices relative to the fair price
+     *         of the pool, i.e. the price of token1 per 1 unit of token0 as implied by the prices
+     *         of the pricing modules of the tokens (1e18 = parity, e.g. `0.99e18` and `1.01e18`
+     *         for 1% around the fair price). The price at each tick of a position is converted
+     *         to be relative to the fair price, so that the limits are independent of token
+     *         decimals and do not need to be updated as, for example, a vault token accrues yield.
+     *         `maxTickSpacing` is in raw pool ticks, which bounds the width of a position equally
+     *         in relative terms, as the conversion scales all prices by the same factor.
+     *         Pass all zeros to clear the limits, which disables minting and increasing positions.
+     * @param  poolId            Uniswap V4 pool identifier.
+     * @param  tickLowerMinPrice Minimum allowed price (1e18 = parity) at the lower tick.
+     * @param  tickUpperMaxPrice Maximum allowed price (1e18 = parity) at the upper tick.
+     * @param  maxTickSpacing    Maximum allowed tick spacing between bounds.
      */
     function setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinPrice,
+        uint256 tickUpperMaxPrice,
         uint24  maxTickSpacing
     )
         external;
@@ -253,15 +280,22 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Returns the configured tick limits for a Uniswap V4 pool.
-     * @param  poolId         Uniswap V4 pool identifier.
-     * @return tickLowerMin   Minimum allowed lower tick.
-     * @return tickUpperMax   Maximum allowed upper tick.
-     * @return maxTickSpacing Maximum allowed tick spacing.
+     * @param  poolId            Uniswap V4 pool identifier.
+     * @return tickLowerMinPrice Minimum allowed price (1e18 = parity) at the lower tick.
+     * @return tickUpperMaxPrice Maximum allowed price (1e18 = parity) at the upper tick.
+     * @return maxTickSpacing    Maximum allowed tick spacing.
      */
     function getTickLimits(bytes32 poolId)
         external
         view
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing);
+        returns (uint256 tickLowerMinPrice, uint256 tickUpperMaxPrice, uint24 maxTickSpacing);
+
+    /**
+     * @notice Returns the pricing module of a token.
+     * @param  token  Address of the token.
+     * @return module Address of the pricing module (zero address if not set).
+     */
+    function getPricingModule(address token) external view returns (address module);
 
     /**
      * @notice Returns the derived aggregate withdraw rate limit key for a pool.
