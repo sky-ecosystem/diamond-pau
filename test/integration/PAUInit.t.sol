@@ -58,6 +58,10 @@ contract GovernanceHarness {
         PAUInit.addAllocator(inst, agent);
     }
 
+    function addFacetRemover(PAUInstance memory inst, address facetRemover) external {
+        PAUInit.addFacetRemover(inst, facetRemover);
+    }
+
     function setIntegrations(PAUInstance memory inst, bytes32[] memory ids) external {
         PAUInit.setIntegrations(inst, ids);
     }
@@ -75,6 +79,7 @@ contract PAUInit_Integration_Tests is Test {
     bytes32 internal constant ALLOCATOR_ROLE     = keccak256("ALLOCATOR_ROLE");
     bytes32 internal constant CONTROLLER_ROLE    = keccak256("CONTROLLER");
     bytes32 internal constant DEFAULT_ADMIN_ROLE = 0x00;
+    bytes32 internal constant FACET_REMOVER_ROLE = keccak256("FACET_REMOVER_ROLE");
 
     GovernanceHarness internal governance;
 
@@ -279,6 +284,18 @@ contract PAUInit_Integration_Tests is Test {
         governance.initPAU(inst, new bytes32[](0));
     }
 
+    function test_init_facetRemoversPresent() external {
+        PAUInstance memory inst = _deployStack(address(governance));
+
+        // Governance is the sole admin everywhere, but an account has already been granted
+        // FACET_REMOVER_ROLE on the AccessControls, so init must reject the stack.
+        vm.prank(address(governance));
+        IAccessControlLike(inst.accessControls).grantRole(FACET_REMOVER_ROLE, makeAddr("facetRemover"));
+
+        vm.expectRevert(bytes("PAUInit/facet-removers-present"));
+        governance.initPAU(inst, new bytes32[](0));
+    }
+
     function test_init_controllerPresentOnALMProxy() external {
         PAUInstance memory inst = _deployStack(address(governance));
 
@@ -381,6 +398,39 @@ contract PAUInit_Integration_Tests is Test {
         governance.addAllocator(inst, agent);
 
         assertEq(IAccessControlLike(inst.accessControls).hasRole(ALLOCATOR_ROLE, agent), true);
+    }
+
+    /**********************************************************************************************/
+    /*** Facet Remover Tests                                                                    ***/
+    /**********************************************************************************************/
+
+    function test_addFacetRemover_zeroFacetRemover() external {
+        PAUInstance memory inst = _deployStack(address(governance));
+
+        vm.expectRevert(bytes("PAUInit/facet-remover-zero-address"));
+        governance.addFacetRemover(inst, address(0));
+    }
+
+    function test_addFacetRemover_mismatchedAccessControls() external {
+        PAUInstance memory inst = _deployStack(address(governance));
+        // Point the instance at AccessControls the Controller was not wired to; the sanity check
+        // must reject the stack before any role is granted.
+        inst.accessControls = makeAddr("wrong");
+
+        vm.expectRevert(bytes("PAUInit/controller-access-controls-mismatch"));
+        governance.addFacetRemover(inst, makeAddr("facetRemover"));
+    }
+
+    function test_addFacetRemover_grantsFacetRemoverRole() external {
+        PAUInstance memory inst = _deployStack(address(governance));
+
+        address facetRemover = makeAddr("facetRemover");
+
+        assertEq(IAccessControlLike(inst.accessControls).hasRole(FACET_REMOVER_ROLE, facetRemover), false);
+
+        governance.addFacetRemover(inst, facetRemover);
+
+        assertEq(IAccessControlLike(inst.accessControls).hasRole(FACET_REMOVER_ROLE, facetRemover), true);
     }
 
     /**********************************************************************************************/

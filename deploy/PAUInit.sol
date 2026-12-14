@@ -73,6 +73,7 @@ library PAUInit {
 
     bytes32 internal constant ALLOCATOR_ROLE     = keccak256("ALLOCATOR_ROLE");
     bytes32 internal constant DEFAULT_ADMIN_ROLE = 0x00;
+    bytes32 internal constant FACET_REMOVER_ROLE = keccak256("FACET_REMOVER_ROLE");
 
     /**
      * @notice Initializes a PAU stack: grants the Controller its CONTROLLER role on the ALMProxy
@@ -137,6 +138,12 @@ library PAUInit {
             "PAUInit/allocators-present"
         );
 
+        // Check that no facet removers have been added to the AccessControls.
+        require(
+            IAccessControlLike(inst.accessControls).getRoleMemberCount(FACET_REMOVER_ROLE) == 0,
+            "PAUInit/facet-removers-present"
+        );
+
         // Check no addresses have been granted the CONTROLLER role on the ALMProxy or RateLimits.
         require(
             IAccessControlLike(inst.almProxy).getRoleMemberCount(IALMProxyLike(inst.almProxy).CONTROLLER()) == 0,
@@ -180,6 +187,26 @@ library PAUInit {
         );
 
         IAccessControlLike(inst.accessControls).grantRole(ALLOCATOR_ROLE, agent);
+    }
+
+    /**
+     * @notice Grants an account the FACET_REMOVER_ROLE on the stack's AccessControls.
+     * @dev The caller of this function must be a role admin for `FACET_REMOVER_ROLE`
+     * @dev Checks the access controls on `inst` matches the controller's
+     * @dev The role only takes effect on a Controller that has the FacetRemoverFacet integration
+     *      synced.
+     * @param  inst         The PAU stack.
+     * @param  facetRemover The account to grant.
+     */
+    function addFacetRemover(PAUInstance memory inst, address facetRemover) internal {
+        require(facetRemover != address(0), "PAUInit/facet-remover-zero-address");
+
+        require(
+            IControllerLike(inst.controller).accessControls() == inst.accessControls,
+            "PAUInit/controller-access-controls-mismatch"
+        );
+
+        IAccessControlLike(inst.accessControls).grantRole(FACET_REMOVER_ROLE, facetRemover);
     }
 
     /**
