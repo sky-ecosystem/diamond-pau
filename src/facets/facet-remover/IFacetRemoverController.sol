@@ -7,6 +7,8 @@ interface IFacetRemoverController {
 
     function facetRemover_FACET_REMOVER_ROLE() external pure returns (bytes32);
 
+    function facetRemover_self() external view returns (address);
+
     function facetRemover_removeIntegrations(bytes32[] calldata ids) external;
 
 }

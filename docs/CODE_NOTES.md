@@ -163,6 +163,8 @@ The check is on a dedicated claim-side key. Configuring only the request-withdra
 
 Facets cannot access each other's ERC-7201 storage domains. Each facet's namespaced storage is private to that facet. Cross-facet communication happens exclusively through `ControllerSharedStorage`, which holds references shared by all facets (e.g., `proxy`, `rateLimits`, `accessControls`).
 
+The one exception to facet storage isolation is `FacetRemoverFacet`. It has no storage domain of its own and writes to the Controller's domain (`sky.pau.storage.Controller`) to remove integrations, so it carries a copy of `Controller.ControllerStorage`, `CONTROLLER_STORAGE_LOCATION` and `_deleteConfigAndDispatches`. Any change to those in `Controller.sol` must be mirrored in the facet.
+
 ---
 
 ## maxSlippage Per-Facet

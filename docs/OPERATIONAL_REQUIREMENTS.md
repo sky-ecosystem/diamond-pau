@@ -136,6 +136,7 @@ Amounts sent in the higher-decimals asset must be a multiple of `10 ** (decimals
 | **ERC-4626**       | Exchange rate changes, share price manipulation       |
 | **ERC-7540**       | Pending async deposit/redeem requests                 |
 | **Ethena**         | Pending mint/burn operations, delegated signer status |
+| **FacetRemover**   | `IntegrationRemoved` events, role membership          |
 | **Maple**          | Pending redemption requests                           |
 | **OTC**            | Outstanding swap amounts, recharge progress           |
 | **SwapAsset**      | Rate limit utilization on both PAUs, asset pegs       |

@@ -43,4 +43,9 @@ interface IFacetRemoverFacet is IFacet {
     /// @notice Role identifier for accounts authorized to remove integrations.
     function FACET_REMOVER_ROLE() external pure returns (bytes32);
 
+    /// @notice Address of this facet (immutable). Readable while delegatecalled, where
+    ///         `address(this)` is the controller, and used to refuse removing the integrations
+    ///         served by this facet.
+    function self() external view returns (address);
+
 }

@@ -1006,7 +1006,7 @@ library BeaconConfig {
         pure
         returns (IEnumerableIntegrations.Integration memory integration)
     {
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](3);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](4);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IFacetRemoverController.facetRemover_removeIntegrations.selector,
@@ -1014,13 +1014,18 @@ library BeaconConfig {
         );
 
         wires[1] = IEnumerableIntegrations.Wire(
+            IFacetRemoverController.facetRemover_VERSION.selector,
+            IFacet.VERSION.selector
+        );
+
+        wires[2] = IEnumerableIntegrations.Wire(
             IFacetRemoverController.facetRemover_FACET_REMOVER_ROLE.selector,
             IFacetRemoverFacet.FACET_REMOVER_ROLE.selector
         );
 
-        wires[2] = IEnumerableIntegrations.Wire(
-            IFacetRemoverController.facetRemover_VERSION.selector,
-            IFacet.VERSION.selector
+        wires[3] = IEnumerableIntegrations.Wire(
+            IFacetRemoverController.facetRemover_self.selector,
+            IFacetRemoverFacet.self.selector
         );
 
         integration = IEnumerableIntegrations.Integration({

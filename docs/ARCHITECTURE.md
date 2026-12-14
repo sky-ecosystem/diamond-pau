@@ -21,7 +21,7 @@ The unified controller contract that serves as the entry point for all allocator
 **Key characteristics:**
 
 - Dispatch-based call routing: admin syncs integration configs from the Beacon via `updateIntegrations`, which maps call selectors to (facet address, delegate selector) pairs locally
-- Each facet uses its own ERC-7201 namespaced storage domain, preventing storage collisions
+- Each facet uses its own ERC-7201 namespaced storage domain, preventing storage collisions (`FacetRemoverFacet` is the exception: it has none and writes to the Controller's domain)
 - Shared state (access controls, proxy, rate limits) is accessible to all facets via `ControllerSharedStorage`
 - Reentrancy protection is left to be implemented at the discretion of individual facet functions
 - Enumerable introspection via `integrations()`, `getConfig()`, `getConfigs()`, `getDispatch()`, and `getDispatches()`
@@ -130,6 +130,7 @@ contract for role checks. The following roles are defined:
 | `DEFAULT_ADMIN_ROLE` | Admin role that can grant and revoke roles. Also used for general admin functions in all contracts.                                                                                                                                                                                      |
 | `ALLOCATOR_ROLE`     | Used for the offchain allocator system. Can call functions on controller contracts to perform actions on behalf of the `ALMProxy`.                                                                                                                                                       |
 | Allocator role admin | Whichever role governance sets as the admin of `ALLOCATOR_ROLE` via `accessControls.setRoleAdmin`. That role can grant and revoke `ALLOCATOR_ROLE`. Defaults to `DEFAULT_ADMIN_ROLE` and is expected to be delegated to a custom module that implements the desired grant/revoke policy. |
+| `FACET_REMOVER_ROLE` | Optional. Used by `FacetRemoverFacet` on controllers that have it installed. Can remove integrations from the controller, but cannot add or update them.                                                                                                                                 |
 | `CONTROLLER`         | Used for the `ALMProxy` contract. Only the `Controller` with this role can call the `call` functions on `ALMProxy`. Also used in `RateLimits` contract for updating rate limits.                                                                                                         |
 
 ## Contract Interactions

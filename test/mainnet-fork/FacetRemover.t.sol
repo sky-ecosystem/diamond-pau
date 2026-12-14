@@ -14,7 +14,7 @@ import { IWrapProxyETHController } from "../../src/facets/wrap-proxy-eth/IWrapPr
 
 import { ForkTestBase } from "./ForkTestBase.t.sol";
 
-contract MainnetController_FacetRemover_RemoveIntegrations_Tests is ForkTestBase {
+abstract contract FacetRemover_TestBase is ForkTestBase {
 
     bytes32 internal constant FACET_REMOVER_ROLE = keccak256("FACET_REMOVER_ROLE");
 
@@ -30,6 +30,32 @@ contract MainnetController_FacetRemover_RemoveIntegrations_Tests is ForkTestBase
         vm.prank(Ethereum.SPARK_PROXY);
         accessControls.grantRole(FACET_REMOVER_ROLE, facetRemover);
     }
+
+    function _ids(bytes32 id) internal pure returns (bytes32[] memory ids) {
+        ids    = new bytes32[](1);
+        ids[0] = id;
+    }
+
+    // All integrations installed on the controller, except the facet remover itself.
+    function _allOtherIntegrationIds() internal view returns (bytes32[] memory ids) {
+        IEnumerableIntegrations.Integration[] memory integrations = mainnetController.integrations();
+
+        ids = new bytes32[](integrations.length - 1);
+
+        uint256 count = 0;
+
+        for (uint256 i = 0; i < integrations.length; ++i) {
+            if (integrations[i].id == FACET_REMOVER_ID) continue;
+
+            ids[count++] = integrations[i].id;
+        }
+
+        assertEq(count, ids.length);
+    }
+
+}
+
+contract MainnetController_FacetRemover_RemoveIntegrations_Tests is FacetRemover_TestBase {
 
     function test_removeIntegrations_reentrancy() external {
         _setControllerEntered();
@@ -140,24 +166,12 @@ contract MainnetController_FacetRemover_RemoveIntegrations_Tests is ForkTestBase
     }
 
     function test_removeIntegrations_allOtherIntegrations() external {
-        IEnumerableIntegrations.Integration[] memory integrations = mainnetController.integrations();
-
-        bytes32[] memory ids = new bytes32[](integrations.length - 1);
-
-        uint256 count = 0;
-
-        for (uint256 i = 0; i < integrations.length; ++i) {
-            if (integrations[i].id == FACET_REMOVER_ID) continue;
-
-            ids[count++] = integrations[i].id;
-        }
-
-        assertEq(count, ids.length);
+        bytes32[] memory ids = _allOtherIntegrationIds();
 
         vm.prank(facetRemover);
         mainnetController.facetRemover_removeIntegrations(ids);
 
-        integrations = mainnetController.integrations();
+        IEnumerableIntegrations.Integration[] memory integrations = mainnetController.integrations();
 
         assertEq(integrations.length, 1);
         assertEq(integrations[0].id,  FACET_REMOVER_ID);
@@ -169,11 +183,6 @@ contract MainnetController_FacetRemover_RemoveIntegrations_Tests is ForkTestBase
         mainnetController.psm_VERSION();
 
         assertEq(mainnetController.facetRemover_VERSION(), "1.0.0");
-    }
-
-    function _ids(bytes32 id) internal pure returns (bytes32[] memory ids) {
-        ids    = new bytes32[](1);
-        ids[0] = id;
     }
 
 }

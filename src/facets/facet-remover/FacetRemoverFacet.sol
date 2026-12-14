@@ -54,16 +54,15 @@ contract FacetRemoverFacet is IFacetRemoverFacet, Facet {
     /*** Declarations                                                                           ***/
     /**********************************************************************************************/
 
-    // Address of this facet, readable while delegatecalled (where `address(this)` is the
-    // controller). Used to refuse removing the integrations served by this facet.
-    address internal immutable _self;
+    /// @inheritdoc IFacetRemoverFacet
+    address public immutable override self;
 
     /**********************************************************************************************/
     /*** Constructor                                                                            ***/
     /**********************************************************************************************/
 
     constructor() {
-        _self = address(this);
+        self = address(this);
     }
 
     /**********************************************************************************************/
@@ -84,8 +83,8 @@ contract FacetRemoverFacet is IFacetRemoverFacet, Facet {
         for (uint256 i = 0; i < ids.length; ++i) {
             bytes32 id = ids[i];
 
-            require($.integrationIds.remove(id),  "FacetRemoverFacet/integration-not-found");
-            require($.configs[id].facet != _self, "FacetRemoverFacet/self-removal");
+            require($.integrationIds.remove(id), "FacetRemoverFacet/integration-not-found");
+            require($.configs[id].facet != self, "FacetRemoverFacet/self-removal");
 
             _deleteConfigAndDispatches(id);
 

@@ -39,13 +39,13 @@ contract MockFacet2 {
 
 interface IControllerLike is IController {
 
-    function facetRemover_FACET_REMOVER_ROLE() external pure returns (bytes32);
-
-    function facetRemover_VERSION() external pure returns (string memory);
-
     // NOTE: Unlike in other facet tests, the call selector cannot be the facet's own selector,
     //       since `removeIntegrations(bytes32[])` is hardcoded on the Controller.
     function facetRemover_removeIntegrations(bytes32[] memory ids) external;
+
+    function self() external view returns (address);
+
+    function FACET_REMOVER_ROLE() external pure returns (bytes32);
 
     function divideBy2(uint256 arg) external pure returns (uint256);
 
@@ -101,12 +101,22 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
     }
 
     /**********************************************************************************************/
-    /*** Constants Tests                                                                        ***/
+    /*** Constructor Tests                                                                      ***/
     /**********************************************************************************************/
 
-    function test_constants() external view {
-        assertEq(controller.facetRemover_FACET_REMOVER_ROLE(), FACET_REMOVER_ROLE);
-        assertEq(controller.facetRemover_VERSION(),      "1.0.0");
+    function test_constructor() external {
+        FacetRemoverFacet facet_ = new FacetRemoverFacet();
+
+        assertEq(facet_.self(), address(facet_));
+    }
+
+    /**********************************************************************************************/
+    /*** Immutables and Constants Tests                                                         ***/
+    /**********************************************************************************************/
+
+    function test_immutablesAndConstants() external view {
+        assertEq(controller.self(),               facet);
+        assertEq(controller.FACET_REMOVER_ROLE(), FACET_REMOVER_ROLE);
     }
 
     /**********************************************************************************************/
@@ -235,7 +245,7 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
         controller.multiplyBy4(12);
 
         // The facet remover itself keeps working.
-        assertEq(controller.facetRemover_VERSION(), "1.0.0");
+        assertEq(controller.self(), facet);
     }
 
     function test_removeIntegrations_single() external {
@@ -336,9 +346,9 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
     // Everything the controller exposes about its integrations, for all ids and selectors in use.
     function _controllerState() internal view returns (bytes memory) {
         bytes4[] memory callSelectors = new bytes4[](7);
-        callSelectors[0] = IControllerLike.facetRemover_FACET_REMOVER_ROLE.selector;
-        callSelectors[1] = IControllerLike.facetRemover_VERSION.selector;
-        callSelectors[2] = IControllerLike.facetRemover_removeIntegrations.selector;
+        callSelectors[0] = IControllerLike.facetRemover_removeIntegrations.selector;
+        callSelectors[1] = IControllerLike.self.selector;
+        callSelectors[2] = IControllerLike.FACET_REMOVER_ROLE.selector;
         callSelectors[3] = IControllerLike.divideBy2.selector;
         callSelectors[4] = IControllerLike.multiplyBy2.selector;
         callSelectors[5] = IControllerLike.divideBy4.selector;
@@ -360,18 +370,18 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
         IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](3);
 
         wires[0] = IEnumerableIntegrations.Wire(
-            IControllerLike.facetRemover_FACET_REMOVER_ROLE.selector,
-            IFacetRemoverFacet.FACET_REMOVER_ROLE.selector
+            IControllerLike.facetRemover_removeIntegrations.selector,
+            IFacetRemoverFacet.removeIntegrations.selector
         );
 
         wires[1] = IEnumerableIntegrations.Wire(
-            IControllerLike.facetRemover_VERSION.selector,
-            IFacet.VERSION.selector
+            IControllerLike.self.selector,
+            IFacetRemoverFacet.self.selector
         );
 
         wires[2] = IEnumerableIntegrations.Wire(
-            IControllerLike.facetRemover_removeIntegrations.selector,
-            IFacetRemoverFacet.removeIntegrations.selector
+            IControllerLike.FACET_REMOVER_ROLE.selector,
+            IFacetRemoverFacet.FACET_REMOVER_ROLE.selector
         );
 
         return IEnumerableIntegrations.Config(facet, wires);
