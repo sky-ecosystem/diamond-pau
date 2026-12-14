@@ -148,6 +148,17 @@ Rate limit keys (hash of function identifier + address) act as an implicit white
 2. Transaction reverts automatically
 3. No funds at risk
 
+### Scenario 5: Compromised Facet Remover
+
+**Attack:** On a controller with `FacetRemoverFacet` installed, a compromised `FACET_REMOVER_ROLE` holder removes every other integration to halt operations
+
+**Response:**
+
+1. No funds at risk: the role can only remove integrations, and rate limits, facet configuration and positions are untouched
+2. Governance revokes `FACET_REMOVER_ROLE` from the compromised account
+3. Governance installs the removed integrations again with `updateIntegrations`
+4. Recovery procedure documented in `Attacks.t.sol`
+
 ---
 
 ## Assets NOT Considered Threats
