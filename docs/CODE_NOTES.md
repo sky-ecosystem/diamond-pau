@@ -115,12 +115,12 @@ Facets without custom error messages (use only rate limit reverts): `DAIUSDSFace
 All swap and liquidity operations require a nonzero max slippage. Each facet enforces this with its own prefix:
 
 ```solidity
-require(maxSlippage != 0, "CurveFacet/max-slippage-not-set");
-require(maxSlippage != 0, "AaveFacet/max-slippage-not-set");
-require(maxSlippage != 0, "AaveV4Facet/max-slippage-not-set");
-require(maxSlippage != 0, "UniswapV3Facet/max-slippage-not-set");
+require(maxSlippage     != 0, "CurveFacet/max-slippage-not-set");
+require(maxSlippage     != 0, "AaveFacet/max-slippage-not-set");
+require(maxSlippage     != 0, "AaveV4Facet/max-slippage-not-set");
+require(maxSlippage     != 0, "UniswapV3Facet/max-slippage-not-set");
 require(swapMaxSlippage != 0, "UniswapV3Facet/swap-max-slippage-not-set");
-require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+require(maxSlippage     != 0, "UniswapV4Facet/max-slippage-not-set");
 ```
 
 `UniswapV3Facet` keeps two per-pool values. `maxSlippage` bounds the caller's add-liquidity and remove-liquidity minimums. `swapMaxSlippage` bounds swap output against a 1:1 rate between the pool tokens, adjusted for decimals, and reverts with `UniswapV3Facet/amount-out-below-bound`:

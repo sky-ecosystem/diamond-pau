@@ -337,8 +337,7 @@ contract UniswapV3Facet is IUniswapV3Facet, Facet {
         require(tickDelta <= poolParams.swapMaxTickDelta, "UniswapV3Facet/invalid-max-tick-delta");
         require(poolParams.twapSecondsAgo != 0,           "UniswapV3Facet/zero-twap-seconds");
         require(minAmountOut > 0,                         "UniswapV3Facet/min-amount-not-set");
-
-        require(swapMaxSlippage != 0, "UniswapV3Facet/swap-max-slippage-not-set");
+        require(swapMaxSlippage != 0,                     "UniswapV3Facet/swap-max-slippage-not-set");
 
         _approve(tokenIn, router, amountIn);
 
