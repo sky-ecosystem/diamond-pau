@@ -43,6 +43,8 @@ interface IControllerLike is IController {
 
     function facetRemover_VERSION() external pure returns (string memory);
 
+    // NOTE: Unlike in other facet tests, the call selector cannot be the facet's own selector,
+    //       since `removeIntegrations(bytes32[])` is hardcoded on the Controller.
     function facetRemover_removeIntegrations(bytes32[] memory ids) external;
 
     function divideBy2(uint256 arg) external pure returns (uint256);
@@ -78,7 +80,7 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
 
         vm.startPrank(beaconAdmin);
 
-        beacon.setIntegration(FACET_REMOVER_ID, _facetRemoverConfig(facet));
+        beacon.setIntegration(FACET_REMOVER_ID, _facetRemoverConfig());
         beacon.setIntegration(TWO_FACTOR_ID,    _twoFactorConfig());
         beacon.setIntegration(FOUR_FACTOR_ID,   _fourFactorConfig());
 
@@ -354,11 +356,7 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
         );
     }
 
-    function _facetRemoverConfig(address facet_)
-        internal
-        pure
-        returns (IEnumerableIntegrations.Config memory)
-    {
+    function _facetRemoverConfig() internal view returns (IEnumerableIntegrations.Config memory) {
         IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](3);
 
         wires[0] = IEnumerableIntegrations.Wire(
@@ -376,7 +374,7 @@ contract Controller_FacetRemoverFacet_Tests is Integration_TestBase {
             IFacetRemoverFacet.removeIntegrations.selector
         );
 
-        return IEnumerableIntegrations.Config(facet_, wires);
+        return IEnumerableIntegrations.Config(facet, wires);
     }
 
     function _twoFactorConfig() internal returns (IEnumerableIntegrations.Config memory) {
