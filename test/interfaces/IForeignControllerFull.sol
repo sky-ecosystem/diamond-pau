@@ -8,6 +8,7 @@ import { ICCTPController }          from "../../src/facets/cctp/ICCTPController.
 import { ICentrifugeController }    from "../../src/facets/centrifuge/ICentrifugeController.sol";
 import { IERC4626Controller }       from "../../src/facets/erc4626/IERC4626Controller.sol";
 import { IERC7540Controller }       from "../../src/facets/erc7540/IERC7540Controller.sol";
+import { IFacetRemoverController }  from "../../src/facets/facet-remover/IFacetRemoverController.sol";
 import { ILayerZeroController }     from "../../src/facets/layer-zero/ILayerZeroController.sol";
 import { IMerklController }         from "../../src/facets/merkl/IMerklController.sol";
 import { IPendleController }        from "../../src/facets/pendle/IPendleController.sol";
@@ -23,6 +24,7 @@ interface IForeignControllerFull is
     ICentrifugeController,
     IERC4626Controller,
     IERC7540Controller,
+    IFacetRemoverController,
     ILayerZeroController,
     IMerklController,
     IPendleController,
