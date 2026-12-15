@@ -261,6 +261,10 @@ contract MainnetController_LayerZero_TransferToken_Tests is LayerZero_TestBase {
 
         vm.record();
 
+        // approvalRequired == true: approve the OFT for the amount, then reset to zero.
+        vm.expectCall(address(USDT), abi.encodeCall(IERC20Like.approve, (USDT_OFT, 10_000_000e6)), 1);
+        vm.expectCall(address(USDT), abi.encodeCall(IERC20Like.approve, (USDT_OFT, 0)),            1);
+
         vm.expectEmit(USDT_OFT);
         emit ILayerZeroLike.OFTSent({
             guid             : bytes32(0xb6ebf135f758657b482818d84091e50f1af1cb378bd6f4e013f45dfa6f860cd6),
@@ -641,6 +645,9 @@ contract ForeignController_LayerZero_TransferToken_Tests is ArbitrumChain_LayerZ
         );
 
         vm.record();
+
+        // approvalRequired == false: no approval is made.
+        vm.expectCall(USDT0, abi.encodeWithSelector(IERC20Like.approve.selector), 0);
 
         vm.expectEmit(USDT_OFT);
         emit ILayerZeroLike.OFTSent({

@@ -92,6 +92,13 @@ interface IUniswapV3Facet is IFacet {
     );
 
     /**
+     * @notice Emitted when the swap max slippage for a pool is updated.
+     * @param  pool            Address of the Uniswap V3 pool.
+     * @param  swapMaxSlippage New swap max slippage in 1e18 precision (1e18 = no slippage).
+     */
+    event UniswapV3SwapMaxSlippageSet(address indexed pool, uint256 swapMaxSlippage);
+
+    /**
      * @notice Emitted when a token swap is executed on a Uniswap V3 pool.
      * @param  pool          Address of the Uniswap V3 pool.
      * @param  tokenIn       Address of the input token.
@@ -163,11 +170,22 @@ interface IUniswapV3Facet is IFacet {
         returns (TokenAmounts memory amounts);
 
     /**
-     * @notice Sets the max slippage for a Uniswap V3 pool.
+     * @notice Sets the max slippage for adding and removing liquidity on a Uniswap V3 pool.
+     *        Add-liquidity and remove-liquidity revert while it is not set.
      * @param  pool        Address of the Uniswap V3 pool.
      * @param  maxSlippage Max slippage in 1e18 precision (1e18 = no slippage).
      */
     function setMaxSlippage(address pool, uint256 maxSlippage) external;
+
+    /**
+     * @notice Sets the swap max slippage for a Uniswap V3 pool. Bounds swap output against a 1:1
+     *        exchange rate between the pool tokens (adjusted for decimals), so it is intended for
+     *        pools of like-valued assets. Swaps revert while it is not set. In a depeg, buying the
+     *        depegged token can still lose up to the size of the depeg.
+     * @param  pool            Address of the Uniswap V3 pool.
+     * @param  swapMaxSlippage Swap max slippage in 1e18 precision (1e18 = no slippage).
+     */
+    function setSwapMaxSlippage(address pool, uint256 swapMaxSlippage) external;
 
     /**
      * @notice Sets the max tick delta allowed for swaps on a pool. Limits how far the current tick
@@ -200,7 +218,9 @@ interface IUniswapV3Facet is IFacet {
     function setTWAPSecondsAgo(address pool, uint32 twapSecondsAgo) external;
 
     /**
-     * @notice Swaps tokens via the Uniswap V3 SwapRouter (exact input single).
+     * @notice Swaps tokens via the Uniswap V3 SwapRouter (exact input single). Reverts if the
+     *        output is below the amount of input tokens spent, converted 1:1 to the output token
+     *        decimals (rounded down) and scaled by the pool's swap max slippage.
      * @param  pool         Address of the Uniswap V3 pool.
      * @param  tokenIn      Address of the input token.
      * @param  amountIn     Amount of input tokens to swap.
@@ -280,6 +300,13 @@ interface IUniswapV3Facet is IFacet {
      * @return maxTickDelta Max tick delta. Zero means not set.
      */
     function getMaxTickDelta(address pool) external view returns (uint24 maxTickDelta);
+
+    /**
+     * @notice Returns the configured swap max slippage for a Uniswap V3 pool.
+     * @param  pool            Address of the pool.
+     * @return swapMaxSlippage Swap max slippage in 1e18 precision. Zero means not set.
+     */
+    function getSwapMaxSlippage(address pool) external view returns (uint256 swapMaxSlippage);
 
     /**
      * @notice Returns the derived swap rate limit key for a pool and token.
