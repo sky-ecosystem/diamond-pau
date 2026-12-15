@@ -237,7 +237,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         _getFacetStorage().tokenConfigs[token] = TokenConfig({
             kind             : kind,
             asset            : asset,
-            refTimestamp     : kind == TokenKind.VAULT ? uint40(block.timestamp) : 0,
+            refTimestamp     : kind == TokenKind.VAULT ? uint48(block.timestamp) : 0,
             refUsdPrice      : uint128(refUsdPrice),
             maxGrowthPerYear : uint128(maxGrowthPerYear)
         });
@@ -733,7 +733,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         require(usdPrice <= type(uint128).max, "UniswapV4Facet/invalid-usd-price");
 
         config.refUsdPrice  = uint128(usdPrice);
-        config.refTimestamp = uint40(block.timestamp);
+        config.refTimestamp = uint48(block.timestamp);
 
         emit UniswapV4RefUsdPriceUpdated(token, usdPrice);
     }
@@ -1035,7 +1035,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         uint256 refUsdPrice = config.refUsdPrice;
 
         // NOTE: Can not overflow, as `refUsdPrice < 2^128`, `maxGrowthPerYear <= 1e18 < 2^60` and
-        //       the elapsed time is less than 2^40.
+        //       the elapsed time is less than 2^48.
         return refUsdPrice + (
             refUsdPrice * config.maxGrowthPerYear * (block.timestamp - config.refTimestamp) /
             (1e18 * 365 days)

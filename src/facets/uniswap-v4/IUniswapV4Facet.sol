@@ -40,7 +40,7 @@ interface IUniswapV4Facet is IFacet {
     struct TokenConfig {
         TokenKind kind;
         address   asset;             // Underlying asset of a vault, recorded at configuration
-        uint40    refTimestamp;      // Timestamp at which `refUsdPrice` was recorded
+        uint48    refTimestamp;      // Timestamp at which `refUsdPrice` was recorded
         uint128   refUsdPrice;       // Reference USD price of one whole share (1e18 precision)
         uint128   maxGrowthPerYear;  // Max relative growth of the USD price per year (1e18 = 100%)
     }
