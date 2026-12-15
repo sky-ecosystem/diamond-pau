@@ -117,6 +117,10 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
     address internal constant MIDNIGHT        = 0x471686c42792F93528B000beF54bC10E3aa2045f;
     address internal constant SETTER_RATIFIER = 0xb72c416382c8A6399D0765CebfB032F040B00B3c;
 
+    address internal constant VAULT_V2_FACTORY                   = 0xA1D94F746dEfa1928926b84fB2596c06926C0405;
+    address internal constant MIDNIGHT_ADAPTER_FACTORY           = 0xBE0D5e9092274210e12482F709B14782E0769699;
+    address internal constant MIDNIGHT_ADAPTER_PRICE_RATIFIER_V1 = 0x5d0c11c0A93a612D84c01542E6540077bC4837E6;
+
     uint256 internal constant LLTV               = 0.86e18;
     uint256 internal constant LIQUIDATION_CURSOR = 0.3e18;
 
@@ -162,7 +166,7 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
     uint256 internal nonce;
 
     function _getBlock() internal pure override returns (uint256) {
-        return 25970000;  // September 2026, Midnight live on mainnet
+        return 26620000;  // December 2026, after Morpho deployed the Midnight adapter stack (26608736)
     }
 
     function setUp() public virtual override {
@@ -192,14 +196,13 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
     /*** Setup helpers                                                                          ***/
     /**********************************************************************************************/
 
-    function _artifact(string memory name) internal pure returns (string memory) {
-        return string.concat("lib/vault-v2/out/", name, ".sol/", name, ".json");
-    }
-
     function _deployMorpho() internal {
-        vaultFactory   = deployCode(_artifact("VaultV2Factory"));
-        adapterFactory = deployCode(_artifact("MidnightAdapterFactory"), abi.encode(MIDNIGHT));
-        priceRatifier  = deployCode(_artifact("MidnightAdapterPriceRatifierV1"));
+        // Morpho's canonical mainnet deployments (docs.morpho.org/developers/contracts/addresses).
+        vaultFactory   = VAULT_V2_FACTORY;
+        adapterFactory = MIDNIGHT_ADAPTER_FACTORY;
+        priceRatifier  = MIDNIGHT_ADAPTER_PRICE_RATIFIER_V1;
+
+        assertEq(IMidnightAdapterFactory(adapterFactory).midnight(), MIDNIGHT);
 
         vm.label(vaultFactory,   "VaultV2Factory");
         vm.label(adapterFactory, "MidnightAdapterFactory");

@@ -3,7 +3,7 @@ facet: MidnightVaultFacet
 dir: midnight-vault
 chains: [mainnet]
 integration_doc: (spike, none yet)
-dependencies: [lib/vault-v2 @ 209a2f97 (Morpho Vault V2 + MidnightAdapter, with lib/midnight @ ed04d92a)]
+dependencies: [lib/vault-v2 @ 209a2f97, source only for types/libraries (with lib/midnight @ ed04d92a); Morpho's deployed mainnet contracts at runtime]
 status: SPIKE (design proposal plus a mainnet-fork proof, not production code)
 ---
 
@@ -215,11 +215,30 @@ in #258.
 
 ## 7. Governance onboarding (one spell)
 
-1. Deploy, or reference, the `VaultV2Factory` and `MidnightAdapterFactory`; neither is yet in the
-   address registries.
+1. Reference Morpho's canonical mainnet deployments (docs.morpho.org/developers/contracts/addresses).
+   They are byte-identical to `lib/vault-v2` @ 209a2f97, except for immutables:
+
+   | Contract | Address | Deployed at block |
+   | --- | --- | --- |
+   | `VaultV2Factory` | `0xA1D94F746dEfa1928926b84fB2596c06926C0405` | before 25970000 |
+   | `MidnightAdapterFactory` (`midnight()` = `0x4716…045f`) | `0xBE0D5e9092274210e12482F709B14782E0769699` | 26608736 |
+   | `MidnightAdapterPriceRatifierV1` | `0x5d0c11c0A93a612D84c01542E6540077bC4837E6` | 26608741 |
+   | `MidnightAdapterRateRatifierV1` | `0x16e40b8Ab2966647e57FeB841473B4A891242C07` | |
+   | `IKRCompatibleEnterGateFactory` | `0x977a563a2653ed41A525b75bE074Cd2889323737` | 26608742 |
+   | `RegistryList` (Morpho Registry) | `0x3696c5eAe4a7Ffd04Ea163564571E9CD8Ed9364e` | |
+
+   Add them to the address registry.
 2. Create the vault with owner = Spark proxy and curator = Spark proxy (or a curator module).
-3. Create the adapter. `enterGateFactory = 0` unless IKR-compatible gates are wanted. Durations
-   are optional and need caps when set.
+3. Create the adapter with `MidnightAdapterFactory.createMidnightAdapter`. The spike uses no
+   durations and `enterGateFactory = 0`. **Morpho listing** (only needed if the vault points at
+   the Morpho Registry, or wants to appear in Morpho's app) instead requires:
+   - exactly the eight duration thresholds (3, 7, 14, 30, 60, 90, 180 and 365 days), each with caps;
+   - `enterGateFactory` = `IKRCompatibleEnterGateFactory`;
+   - `maxTtm <= 200 days` and `maxMarkets = 100`;
+   - 3-day timelocks on `increaseMaxTtm`, `increaseMaxMarkets`, `setForceSellable` and `forceRemove`;
+   - registry admission before `addAdapter`.
+
+   See docs.morpho.org/curate/tutorials-v2/deploy-midnight-adapter.
 4. Vault:
    - `setIsAllocator(ALMProxy)` and `setIsAllocator(adapter)`; `addAdapter(adapter)`.
    - Absolute and relative caps for the adapter id, each market family id and each collateral id.
@@ -249,15 +268,16 @@ in #258.
 - **Resting offers outlive a Planner revocation**, within the metered size and the window. The
   vault sentinel kills them at once (tested).
 - **Two configuration layers**, vault curator and facet, both set by governance.
-- **Audits:** the adapter audits (Cantina, Sherlock, TrustSec) are drafts, and the adapter is not
-  deployed on mainnet at this pin. The spike deploys it from source.
+- **Audits:** the adapter audits in the repository (Cantina, Sherlock, TrustSec) are drafts. Morpho
+  has deployed the stack on mainnet (block 26608736), and the spike runs against those deployments.
 - **Unbounded `maxUnits` offers** (`type(uint128).max`) are refused. Use `type(uint128).max - 1` at
   most, per Midnight's own guidance.
 
 ## 9. Spike status
 
-Built and passing on a mainnet fork (block 25970000, live Midnight singleton
-`0x4716…045f`): 36 tests in `test/mainnet-fork/MidnightVault.t.sol`, covering:
+Built and passing on a mainnet fork (block 26620000) against Morpho's deployed Midnight singleton
+`0x4716…045f`, `VaultV2Factory`, `MidnightAdapterFactory` and `MidnightAdapterPriceRatifierV1` (no
+Morpho contracts are compiled or deployed by the tests): 36 tests in `test/mainnet-fork/MidnightVault.t.sol`, covering:
 
 - **Closure:** the Planner cannot reach any vault, adapter or ratifier allocator function directly;
   a Planner-key signature cannot ratify; the Planner cannot call admin functions; strangers cannot
@@ -273,14 +293,13 @@ Built and passing on a mainnet fork (block 25970000, live Midnight singleton
     group reuse, shape, loss factor, sub-ratifier allowlist.
   - Revoking the Planner leaves a resting offer within its metered size, and the sentinel's
     unratify kills it.
-- **Hash parity:** the facet's root equals the via-IR-built `MidnightAdapterPriceRatifierV1`'s
+- **Hash parity:** the facet's root equals the deployed `MidnightAdapterPriceRatifierV1`'s
   leaf hash, proven by the successful third-party fills.
 
 To run:
 
 ```
 git submodule update --init --recursive
-script/build-vault-v2.sh       # builds the vault-v2 artifacts (solc 0.8.28/0.8.37, via-IR)
 MAINNET_RPC_URL=... forge test --match-path test/mainnet-fork/MidnightVault.t.sol
 ```
 
@@ -292,6 +311,7 @@ Not done (production follow-ups):
   `FacetVersions` / `IMainnetControllerFull` / `ForkTestBase` wiring.
 - `docs/` (integration, rate limits, threat model).
 - An optional combined `withdrawToVault` plus ERC4626 exit.
-- CI for the vault-v2 build step.
+- Optionally replace the recursive `lib/vault-v2` submodule (needed only for types, `IdLib`,
+  `TickLib` and `HashLib`) with `morpho-org/midnight` plus minimal adapter interfaces.
 - An exception note for the `MidnightOfferHashLib` re-expression: it imports the upstream typehash
   and market hash, and only splits one `abi.encode` to avoid stack-too-deep without via-IR.
