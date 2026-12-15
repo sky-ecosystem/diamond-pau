@@ -216,10 +216,12 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         return 10 ** IERC20Like(_isVault[token] ? IERC4626Like(token).asset() : token).decimals();
     }
 
-    function _getPriceX96AtTick(int24 tick) internal pure returns (uint256) {
+    function _getPriceX96AtTick(int24 tick, bool roundUp) internal pure returns (uint256) {
         uint256 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(tick);
 
-        return FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        return roundUp
+            ? FullMath.mulDivRoundingUp(sqrtPriceX96, sqrtPriceX96, 1 << 96)
+            : FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
     }
 
     // Ratio by which raw prices are scaled into USD prices, i.e. the ratio of the USD values of
@@ -235,14 +237,14 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         if (!roundUp) {
             return FullMath.mulDiv(
-                FullMath.mulDiv(_getPriceX96AtTick(tick), numerator, denominator),
+                FullMath.mulDiv(_getPriceX96AtTick(tick, false), numerator, denominator),
                 1e18,
                 1 << 96
             );
         }
 
         return FullMath.mulDivRoundingUp(
-            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick), numerator, denominator),
+            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick, true), numerator, denominator),
             1e18,
             1 << 96
         );
@@ -256,14 +258,14 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         if (!roundUp) {
             return FullMath.mulDiv(
-                FullMath.mulDiv(_getPriceX96AtTick(tick), assetUnit0, assetUnit1),
+                FullMath.mulDiv(_getPriceX96AtTick(tick, false), assetUnit0, assetUnit1),
                 1e18,
                 1 << 96
             );
         }
 
         return FullMath.mulDivRoundingUp(
-            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick), assetUnit0, assetUnit1),
+            FullMath.mulDivRoundingUp(_getPriceX96AtTick(tick, true), assetUnit0, assetUnit1),
             1e18,
             1 << 96
         );

@@ -788,7 +788,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         // The position's converted prices are rounded in the direction that is most restrictive.
         require(
             FullMath.mulDiv(
-                FullMath.mulDiv(_getPriceX96AtTick(tickLower), numerator, denominator),
+                FullMath.mulDiv(_getPriceX96AtTick(tickLower, false), numerator, denominator),
                 1e18,
                 1 << 96
             ) >= tickLimits.tickLowerMinUsdPrice,
@@ -797,7 +797,11 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
         require(
             FullMath.mulDivRoundingUp(
-                FullMath.mulDivRoundingUp(_getPriceX96AtTick(tickUpper), numerator, denominator),
+                FullMath.mulDivRoundingUp(
+                    _getPriceX96AtTick(tickUpper, true),
+                    numerator,
+                    denominator
+                ),
                 1e18,
                 1 << 96
             ) <= tickLimits.tickUpperMaxUsdPrice,
@@ -1057,11 +1061,17 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     }
 
     /// @dev Returns the raw price at `tick` (token1 base units per token0 base unit) in Q96
-    ///      precision (at most 224 bits).
-    function _getPriceX96AtTick(int24 tick) internal pure returns (uint256 priceX96) {
+    ///      precision (at most 224 bits), rounded up if `roundUp`, and down otherwise.
+    function _getPriceX96AtTick(int24 tick, bool roundUp)
+        internal
+        pure
+        returns (uint256 priceX96)
+    {
         uint256 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(tick);
 
-        return FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        return roundUp
+            ? FullMath.mulDivRoundingUp(sqrtPriceX96, sqrtPriceX96, 1 << 96)
+            : FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
     }
 
     /// @dev Returns the USD value of `amount` of `token` with 1e18 precision, under the assumption
