@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 pragma solidity ^0.8.34;
 
-import { Offer } from "../../../lib/vault-v2/lib/midnight/src/interfaces/IMidnight.sol";
+import { Offer } from "../../../lib/midnight/src/interfaces/IMidnight.sol";
 
 import {
     HashLib,
     PRICE_RATIFIER_V1_OFFER_TYPEHASH
-} from "../../../lib/vault-v2/lib/midnight/src/ratifiers/libraries/HashLib.sol";
+} from "../../../lib/midnight/src/ratifiers/libraries/HashLib.sol";
 
 /**
  * @title  MidnightOfferHashLib

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 pragma solidity ^0.8.34;
 
-import { IMidnight, Market, Offer } from "../../../lib/vault-v2/lib/midnight/src/interfaces/IMidnight.sol";
-import { IdLib }                    from "../../../lib/vault-v2/lib/midnight/src/libraries/IdLib.sol";
-import { MAX_TICK, TickLib }        from "../../../lib/vault-v2/lib/midnight/src/libraries/TickLib.sol";
+import { IMidnight, Market, Offer } from "../../../lib/midnight/src/interfaces/IMidnight.sol";
+import { IdLib }                    from "../../../lib/midnight/src/libraries/IdLib.sol";
+import { MAX_TICK, TickLib }        from "../../../lib/midnight/src/libraries/TickLib.sol";
 
 import { makeAddressBytes32Key } from "../../libraries/RateLimitHelpers.sol";
 

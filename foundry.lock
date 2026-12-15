@@ -29,6 +29,9 @@
   "lib/metamorpho": {
     "rev": "f5faa9c21b1396c291b471a6a5ad9407d23486a9"
   },
+  "lib/midnight": {
+    "rev": "ed04d92a448657d799d809b71c8ae076e38403b5"
+  },
   "lib/nfat": {
     "rev": "530a5e328f6a51895f58bbff86ac981be777ea27"
   },
@@ -55,9 +58,6 @@
   },
   "lib/uniswap-v4-periphery": {
     "rev": "3779387e5d296f39df543d23524b050f89a62917"
-  },
-  "lib/vault-v2": {
-    "rev": "209a2f973c8713e84fa9d117a0be50f48cd41213"
   },
   "lib/xchain-helpers": {
     "rev": "07e27b6eebb985b0c1e3376329c02b29d49664f7"

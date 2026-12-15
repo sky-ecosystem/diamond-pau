@@ -10,31 +10,23 @@ import {
     IMidnight,
     Market,
     Offer
-} from "../../lib/vault-v2/lib/midnight/src/interfaces/IMidnight.sol";
+} from "../../lib/midnight/src/interfaces/IMidnight.sol";
 
 import {
     HashLib,
     OFFER_TYPEHASH
-} from "../../lib/vault-v2/lib/midnight/src/ratifiers/libraries/HashLib.sol";
+} from "../../lib/midnight/src/ratifiers/libraries/HashLib.sol";
 
-import { TickLib } from "../../lib/vault-v2/lib/midnight/src/libraries/TickLib.sol";
-
-import { IVaultV2 }        from "../../lib/vault-v2/src/interfaces/IVaultV2.sol";
-import { IVaultV2Factory } from "../../lib/vault-v2/src/interfaces/IVaultV2Factory.sol";
-
-import {
-    IMidnightAdapter,
-    IMidnightAdapterBase
-} from "../../lib/vault-v2/src/adapters/midnight/interfaces/IMidnightAdapter.sol";
-
-import {
-    IMidnightAdapterFactory
-} from "../../lib/vault-v2/src/adapters/midnight/interfaces/IMidnightAdapterFactory.sol";
+import { TickLib } from "../../lib/midnight/src/libraries/TickLib.sol";
 
 import {
     EIP712_DOMAIN_TYPEHASH,
-    IMidnightAdapterPriceRatifierV1
-} from "../../lib/vault-v2/src/adapters/midnight/ratifiers/interfaces/IMidnightAdapterPriceRatifierV1.sol";
+    IMidnightAdapterFactoryLike,
+    IMidnightAdapterLike,
+    IMidnightAdapterPriceRatifierV1Like,
+    IVaultV2FactoryLike,
+    IVaultV2Like
+} from "../interfaces/MorphoVaultV2.sol";
 
 import { IMidnightVaultController } from "../../src/facets/midnight-vault/IMidnightVaultController.sol";
 import { IMidnightVaultFacet }      from "../../src/facets/midnight-vault/IMidnightVaultFacet.sol";
@@ -142,8 +134,8 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
     address internal adapterFactory;
     address internal priceRatifier;
 
-    IVaultV2         internal vaultV2;
-    IMidnightAdapter internal adapter;
+    IVaultV2Like         internal vaultV2;
+    IMidnightAdapterLike internal adapter;
 
     IERC20     internal loanToken = IERC20(Ethereum.USDC);
     IERC20     internal weth      = IERC20(Ethereum.WETH);
@@ -202,7 +194,7 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
         adapterFactory = MIDNIGHT_ADAPTER_FACTORY;
         priceRatifier  = MIDNIGHT_ADAPTER_PRICE_RATIFIER_V1;
 
-        assertEq(IMidnightAdapterFactory(adapterFactory).midnight(), MIDNIGHT);
+        assertEq(IMidnightAdapterFactoryLike(adapterFactory).midnight(), MIDNIGHT);
 
         vm.label(vaultFactory,   "VaultV2Factory");
         vm.label(adapterFactory, "MidnightAdapterFactory");
@@ -243,11 +235,11 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
     }
 
     function _createVaultAndAdapter() internal {
-        vaultV2 = IVaultV2(IVaultV2Factory(vaultFactory).createVaultV2(
+        vaultV2 = IVaultV2Like(IVaultV2FactoryLike(vaultFactory).createVaultV2(
             Ethereum.SPARK_PROXY, address(loanToken), bytes32("pau-midnight")
         ));
 
-        adapter = IMidnightAdapter(IMidnightAdapterFactory(adapterFactory).createMidnightAdapter(
+        adapter = IMidnightAdapterLike(IMidnightAdapterFactoryLike(adapterFactory).createMidnightAdapter(
             address(vaultV2), new uint256[](0), address(0), bytes32("pau-midnight")
         ));
 
@@ -261,9 +253,9 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
         vaultV2.setCurator(Ethereum.SPARK_PROXY);
         vaultV2.setIsSentinel(sentinel, true);
 
-        _vaultTimelocked(abi.encodeCall(IVaultV2.setIsAllocator, (address(almProxy), true)));
-        _vaultTimelocked(abi.encodeCall(IVaultV2.setIsAllocator, (address(adapter), true)));
-        _vaultTimelocked(abi.encodeCall(IVaultV2.addAdapter, (address(adapter))));
+        _vaultTimelocked(abi.encodeCall(IVaultV2Like.setIsAllocator, (address(almProxy), true)));
+        _vaultTimelocked(abi.encodeCall(IVaultV2Like.setIsAllocator, (address(adapter), true)));
+        _vaultTimelocked(abi.encodeCall(IVaultV2Like.addAdapter, (address(adapter))));
 
         bytes[] memory idData = new bytes[](3);
         idData[0] = abi.encode("this", address(adapter));
@@ -281,14 +273,14 @@ abstract contract MidnightVault_TestBase is ForkTestBase {
         for (uint256 i; i < idData.length; ++i) {
             assertEq(keccak256(idData[i]), ids[i]);
 
-            _vaultTimelocked(abi.encodeCall(IVaultV2.increaseAbsoluteCap, (idData[i], 50_000_000e6)));
-            _vaultTimelocked(abi.encodeCall(IVaultV2.increaseRelativeCap, (idData[i], WAD)));
+            _vaultTimelocked(abi.encodeCall(IVaultV2Like.increaseAbsoluteCap, (idData[i], 50_000_000e6)));
+            _vaultTimelocked(abi.encodeCall(IVaultV2Like.increaseRelativeCap, (idData[i], WAD)));
         }
 
         // Adapter guardrails, a second line behind the facet's per-market bounds.
-        _adapterTimelocked(abi.encodeCall(IMidnightAdapterBase.increaseMaxMarkets,     (10)));
-        _adapterTimelocked(abi.encodeCall(IMidnightAdapterBase.increaseMaxTtm,         (365 days)));
-        _adapterTimelocked(abi.encodeCall(IMidnightAdapterBase.increaseMaxNetSellRate, (0.2e18 / uint256(365 days))));
+        _adapterTimelocked(abi.encodeCall(IMidnightAdapterLike.increaseMaxMarkets,     (10)));
+        _adapterTimelocked(abi.encodeCall(IMidnightAdapterLike.increaseMaxTtm,         (365 days)));
+        _adapterTimelocked(abi.encodeCall(IMidnightAdapterLike.increaseMaxNetSellRate, (0.2e18 / uint256(365 days))));
 
         vm.stopPrank();
     }
@@ -536,13 +528,13 @@ contract MidnightVault_ClosureTests is MidnightVault_TestBase {
 
         vm.startPrank(allocator);
 
-        vm.expectRevert(IMidnightAdapterBase.NotAuthorized.selector);
+        vm.expectRevert(IMidnightAdapterLike.NotAuthorized.selector);
         adapter.take(offer, _counterpartyRatifierData(offer), 1_000e6, abi.encode(address(0), bytes(""), address(0)));
 
-        vm.expectRevert(IMidnightAdapterBase.NotAuthorized.selector);
+        vm.expectRevert(IMidnightAdapterLike.NotAuthorized.selector);
         adapter.setIsSubRatifier(makeAddr("rogueRatifier"), true);
 
-        vm.expectRevert(IMidnightAdapterBase.NotAuthorized.selector);
+        vm.expectRevert(IMidnightAdapterLike.NotAuthorized.selector);
         adapter.setConsumed(bytes32(uint256(1)), type(uint128).max);
 
         vm.stopPrank();
@@ -554,11 +546,11 @@ contract MidnightVault_ClosureTests is MidnightVault_TestBase {
         // Neither as itself, nor on behalf of the proxy: the proxy never authorizes anyone on Midnight.
         vm.startPrank(allocator);
 
-        vm.expectRevert(IMidnightAdapterPriceRatifierV1.Unauthorized.selector);
-        IMidnightAdapterPriceRatifierV1(priceRatifier).setIsRootRatified(address(adapter), root, true, allocator);
+        vm.expectRevert(IMidnightAdapterPriceRatifierV1Like.Unauthorized.selector);
+        IMidnightAdapterPriceRatifierV1Like(priceRatifier).setIsRootRatified(address(adapter), root, true, allocator);
 
-        vm.expectRevert(IMidnightAdapterPriceRatifierV1.Unauthorized.selector);
-        IMidnightAdapterPriceRatifierV1(priceRatifier).setIsRootRatified(
+        vm.expectRevert(IMidnightAdapterPriceRatifierV1Like.Unauthorized.selector);
+        IMidnightAdapterPriceRatifierV1Like(priceRatifier).setIsRootRatified(
             address(adapter), root, true, address(almProxy)
         );
 
@@ -583,14 +575,14 @@ contract MidnightVault_ClosureTests is MidnightVault_TestBase {
         ));
 
         bytes32 digest = keccak256(bytes.concat(
-            "\x19\x01", IMidnightAdapterPriceRatifierV1(priceRatifier).DOMAIN_SEPARATOR(), hashStruct
+            "\x19\x01", IMidnightAdapterPriceRatifierV1Like(priceRatifier).DOMAIN_SEPARATOR(), hashStruct
         ));
 
         ( uint8 v, bytes32 r, bytes32 s ) = vm.sign(plannerKey, digest);
 
         vm.prank(planner);
-        vm.expectRevert(IMidnightAdapterPriceRatifierV1.Unauthorized.selector);
-        IMidnightAdapterPriceRatifierV1(priceRatifier).setIsRootRatifiedWithSig(
+        vm.expectRevert(IMidnightAdapterPriceRatifierV1Like.Unauthorized.selector);
+        IMidnightAdapterPriceRatifierV1Like(priceRatifier).setIsRootRatifiedWithSig(
             address(adapter), root, 0, true, 0, deadline, v, r, s
         );
     }
@@ -886,7 +878,7 @@ contract MidnightVault_MakerTests is MidnightVault_TestBase {
         assertEq(_limit(buyKey), RATE_LIMIT - 400_000e6);
 
         assertFalse(controller.midnightVault_getOffer(address(adapter), offer.group).active);
-        assertFalse(IMidnightAdapterPriceRatifierV1(priceRatifier).isRootRatified(address(adapter), root));
+        assertFalse(IMidnightAdapterPriceRatifierV1Like(priceRatifier).isRootRatified(address(adapter), root));
 
         // The offer is dead.
         vm.prank(maker);
@@ -1062,7 +1054,7 @@ contract MidnightVault_MakerTests is MidnightVault_TestBase {
         assertEq(_limit(buyKey), RATE_LIMIT - 1_000_000e6);
 
         vm.prank(sentinel);
-        IMidnightAdapterPriceRatifierV1(priceRatifier).setIsRootRatified(address(adapter), root, false, sentinel);
+        IMidnightAdapterPriceRatifierV1Like(priceRatifier).setIsRootRatified(address(adapter), root, false, sentinel);
 
         vm.prank(maker);
         vm.expectRevert();
@@ -1070,8 +1062,8 @@ contract MidnightVault_MakerTests is MidnightVault_TestBase {
 
         // A sentinel can never ratify.
         vm.prank(sentinel);
-        vm.expectRevert(IMidnightAdapterPriceRatifierV1.Unauthorized.selector);
-        IMidnightAdapterPriceRatifierV1(priceRatifier).setIsRootRatified(address(adapter), root, true, sentinel);
+        vm.expectRevert(IMidnightAdapterPriceRatifierV1Like.Unauthorized.selector);
+        IMidnightAdapterPriceRatifierV1Like(priceRatifier).setIsRootRatified(address(adapter), root, true, sentinel);
     }
 
     function test_expiredOfferCannotFill() public {

@@ -54,6 +54,6 @@
 [submodule "lib/nfat"]
 	path = lib/nfat
 	url = https://github.com/sky-ecosystem/nfat
-[submodule "lib/vault-v2"]
-	path = lib/vault-v2
-	url = https://github.com/morpho-org/vault-v2
+[submodule "lib/midnight"]
+	path = lib/midnight
+	url = https://github.com/morpho-org/midnight

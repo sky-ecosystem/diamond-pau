@@ -3,7 +3,7 @@ facet: MidnightVaultFacet
 dir: midnight-vault
 chains: [mainnet]
 integration_doc: (spike, none yet)
-dependencies: [lib/vault-v2 @ 209a2f97, source only for types/libraries (with lib/midnight @ ed04d92a); Morpho's deployed mainnet contracts at runtime]
+dependencies: [lib/midnight @ ed04d92a (types, IdLib, TickLib, HashLib); Morpho's deployed Vault V2 / MidnightAdapter contracts (morpho-org/vault-v2 @ 209a2f97) at runtime, called through local minimal interfaces]
 status: SPIKE (design proposal plus a mainnet-fork proof, not production code)
 ---
 
@@ -216,7 +216,8 @@ in #258.
 ## 7. Governance onboarding (one spell)
 
 1. Reference Morpho's canonical mainnet deployments (docs.morpho.org/developers/contracts/addresses).
-   They are byte-identical to `lib/vault-v2` @ 209a2f97, except for immutables:
+   They are byte-identical to morpho-org/vault-v2 @ 209a2f97 (which pins midnight @ ed04d92a), except for
+   immutables:
 
    | Contract | Address | Deployed at block |
    | --- | --- | --- |
@@ -311,7 +312,5 @@ Not done (production follow-ups):
   `FacetVersions` / `IMainnetControllerFull` / `ForkTestBase` wiring.
 - `docs/` (integration, rate limits, threat model).
 - An optional combined `withdrawToVault` plus ERC4626 exit.
-- Optionally replace the recursive `lib/vault-v2` submodule (needed only for types, `IdLib`,
-  `TickLib` and `HashLib`) with `morpho-org/midnight` plus minimal adapter interfaces.
 - An exception note for the `MidnightOfferHashLib` re-expression: it imports the upstream typehash
   and market hash, and only splits one `abi.encode` to avoid stack-too-deep without via-IR.
