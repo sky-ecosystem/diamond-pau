@@ -553,30 +553,28 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         _setMaxSlippage(0.99e18);
 
-        // Without a config, no token is implicitly valued at par, and all actions adding exposure
-        // revert, regardless of which token of the pool is not configured.
+        // Without a config, no token is implicitly valued at par, and all actions (including
+        // decreasing) revert, regardless of which token of the pool is not configured.
         _setTokenConfig(_token0, IUniswapV4Facet.TokenKind.NONE, 0);
 
         _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/token-not-configured");
+
+        vm.expectRevert("UniswapV4Facet/token-not-configured");
+        this.externalDecrease(tokenId);
 
         _setDefaultTokenConfig(_token0);
         _setTokenConfig(_token1, IUniswapV4Facet.TokenKind.NONE, 0);
 
         _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/token-not-configured");
 
+        vm.expectRevert("UniswapV4Facet/token-not-configured");
+        this.externalDecrease(tokenId);
+
         _setDefaultTokenConfig(_token1);
 
         _increase(tokenId);
-    }
 
-    function test_uniswapV4_tokenConfigNotRequiredOnDecrease() external {
-        uint256 tokenId = _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
-
-        _setTokenConfig(_token0, IUniswapV4Facet.TokenKind.NONE, 0);
-        _setTokenConfig(_token1, IUniswapV4Facet.TokenKind.NONE, 0);
-
-        // Withdrawals are never blocked, and tokens that are not configured are valued at par.
-        _assertDecreaseChargedAtUsdPrices(tokenId, 1e18, 1e18);
+        this.externalDecrease(tokenId);
     }
 
     // NOTE: External wrappers so that `vm.expectRevert` applies to the controller call and not to
@@ -587,6 +585,11 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
     function externalIncrease(uint256 tokenId) external {
         _increase(tokenId);
+    }
+
+    function externalDecrease(uint256 tokenId) external {
+        vm.prank(allocator);
+        mainnetController.uniswapV4_decreasePosition(_poolId, tokenId, _liquidity, 0, 0);
     }
 
     function externalSwap(address tokenIn, uint128 amountIn, uint128 amountOutMin) external {
@@ -689,18 +692,6 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         // The USD price of a whole share is above 1 USD, as the vault has accrued yield.
         assertGt(refUsdPrice, 1e18);
-    }
-
-    function test_uniswapV4_yieldBearing_unconfiguredVaultValuedAtParOnDecrease() external {
-        uint256 tokenId = _mint(_getLowestValidTickLower(), _getHighestValidTickUpper());
-
-        _setTokenConfig(_vault, IUniswapV4Facet.TokenKind.NONE, 0);
-
-        _assertDecreaseChargedAtUsdPrices(
-            tokenId,
-            _vault == _token0 ? 1e18 : _getUsdPrice(_token0),
-            _vault == _token1 ? 1e18 : _getUsdPrice(_token1)
-        );
     }
 
     /**********************************************************************************************/

@@ -16,7 +16,7 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @dev   How a token is valued in USD terms.
-     * @param NONE   Token is not configured, and can not be used to mint, increase or swap.
+     * @param NONE   Token is not configured, and can not be used by any action.
      * @param PEGGED USD-pegged token, where one whole token is valued at 1 USD.
      * @param VAULT  ERC4626 vault with a USD-pegged underlying asset, where one whole share is
      *               valued at its exchange rate (`convertToAssets`), with the asset valued at par.
@@ -257,14 +257,14 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Sets how a token is valued in USD terms, used by all pools and swaps.
-     * @dev    Every token of a pool must be configured for minting, increasing and swapping, so
-     *         that no token is ever implicitly valued at par:
+     * @dev    Every token of a pool must be configured for minting, increasing, decreasing and
+     *         swapping, so that no token is ever implicitly valued at par:
      *         - `PEGGED` tokens are USD-pegged, with one whole token valued at 1 USD.
      *         - `VAULT` tokens are ERC4626 vaults with a USD-pegged underlying asset. The USD
      *           price of one whole share is its exchange rate (`convertToAssets`), with the asset
      *           valued at par, normalized to 1e18 precision.
-     *         - `NONE` clears the configuration, which disables minting, increasing and swapping
-     *           with the token.
+     *         - `NONE` clears the configuration, which disables all actions (including
+     *           decreasing) with the token.
      *         For vaults, the current USD price is recorded as the reference USD price. From then
      *         on, the USD price is required to be within:
      *

@@ -660,10 +660,9 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         //       makes the assumption that the tokens (or their underlying assets, for ERC4626
         //       tokens) are pegged and valued equally.
         //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS = 1 USD).
-        // NOTE: Tokens are not strictly validated here, so that withdrawals are not blocked by a
-        //       token that is not configured (valued at par), or by a vault exchange rate that is
-        //       outside of its allowed USD price range or can not be queried (valued at the
-        //       closest allowed USD price).
+        // NOTE: Vault USD prices are clamped to the allowed USD price range here, so that
+        //       withdrawals are not blocked by a vault exchange rate that is outside of its range
+        //       or can not be queried.
         uint256 aggregateAmount =
             _getUsdValue(token0, amount0, false) +
             _getUsdValue(token1, amount1, false);
@@ -973,14 +972,13 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         );
     }
 
-    /// @dev Returns the USD price of one whole `token` (`unit`) with 1e18 precision. Non-vault
-    ///      tokens are valued at par. For vaults, the USD price of one whole share (i.e. the
-    ///      exchange rate, with the underlying asset valued at par) is validated against the
-    ///      allowed USD price range of the vault:
-    ///      - If `strict`, the token must be configured and the USD price must be within the range.
-    ///      - Otherwise, tokens that are not configured are valued at par, and the USD price is
-    ///        clamped to the range (using the reference USD price if the exchange rate can not be
-    ///        queried).
+    /// @dev Returns the USD price of one whole `token` (`unit`) with 1e18 precision. Reverts for
+    ///      tokens that are not configured. Pegged tokens are valued at par. For vaults, the USD
+    ///      price of one whole share (i.e. the exchange rate, with the underlying asset valued at
+    ///      par) is validated against the allowed USD price range of the vault:
+    ///      - If `strict`, the USD price must be within the range.
+    ///      - Otherwise, the USD price is clamped to the range (using the reference USD price if
+    ///        the exchange rate can not be queried).
     function _getUsdPrice(address token, bool strict)
         internal
         view
@@ -991,8 +989,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         unit = 10 ** IERC20Like(token).decimals();
 
         if (config.kind != TokenKind.VAULT) {
-            // Tokens fail closed when not configured, so that no token is implicitly valued at par.
-            require(!strict || config.kind == TokenKind.PEGGED, "UniswapV4Facet/token-not-configured");
+            require(config.kind == TokenKind.PEGGED, "UniswapV4Facet/token-not-configured");
 
             return (unit, 1e18);
         }
