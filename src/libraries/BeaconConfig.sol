@@ -1235,7 +1235,7 @@ library BeaconConfig {
         pure
         returns (IEnumerableIntegrations.Integration memory integration)
     {
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](12);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](22);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IMidnightController.midnight_setMarketConfig.selector,
@@ -1288,11 +1288,61 @@ library BeaconConfig {
         );
 
         wires[10] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_disableMake.selector,
+            IMidnightFacet.disableMake.selector
+        );
+
+        wires[11] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_setRatifierAuthorization.selector,
+            IMidnightFacet.setRatifierAuthorization.selector
+        );
+
+        wires[12] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_cancelOfferGroup.selector,
+            IMidnightFacet.cancelOfferGroup.selector
+        );
+
+        wires[13] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_fundFill.selector,
+            IMidnightFacet.fundFill.selector
+        );
+
+        wires[14] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_isCallbackAllowed.selector,
+            IMidnightFacet.isCallbackAllowed.selector
+        );
+
+        wires[15] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_getStrategyBuyRateLimitKey.selector,
+            IMidnightFacet.getStrategyBuyRateLimitKey.selector
+        );
+
+        wires[16] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_getStrategySellRateLimitKey.selector,
+            IMidnightFacet.getStrategySellRateLimitKey.selector
+        );
+
+        wires[17] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_setStrategy.selector,
+            IMidnightFacet.setStrategy.selector
+        );
+
+        wires[18] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_disableStrategy.selector,
+            IMidnightFacet.disableStrategy.selector
+        );
+
+        wires[19] = IEnumerableIntegrations.Wire(
+            IMidnightController.midnight_isStrategyEnabled.selector,
+            IMidnightFacet.isStrategyEnabled.selector
+        );
+
+        wires[20] = IEnumerableIntegrations.Wire(
             IMidnightController.midnight_setTakeBuffer.selector,
             IMidnightFacet.setTakeBuffer.selector
         );
 
-        wires[11] = IEnumerableIntegrations.Wire(
+        wires[21] = IEnumerableIntegrations.Wire(
             IMidnightController.midnight_takeBuffer.selector,
             IMidnightFacet.takeBuffer.selector
         );
