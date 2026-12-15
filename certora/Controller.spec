@@ -29,8 +29,14 @@ methods {
     function _.hasRole(bytes32 role, address account) external => hasRoleGhost(role, account) expect bool;
 
     // The fallback delegatecalls into the wired facet. Facets are trusted code that only touch
-    // their own namespaced storage, so the delegatecall is modelled as succeeding without
-    // changing Controller storage. The DELEGATECALL hook below records that it happened.
+    // their own namespaced storage (FacetBase.spec, sharedStorageUntouched), so the delegatecall
+    // is modelled as succeeding without changing Controller storage. The DELEGATECALL hook below
+    // records that it happened.
+    //
+    // The one facet outside this model is FacetRemoverFacet, which removes integrations from the
+    // Controller's namespace. FacetRemover.spec proves that it writes nothing else, that it
+    // preserves the invariants below on the integration storage, and that its effect is that of
+    // removeIntegrations.
     unresolved external in Controller._ => NONDET;
 }
 
@@ -247,6 +253,8 @@ invariant wireSelectorUniqueness(bytes32 id1, uint256 i, bytes32 id2, uint256 j)
 
 // --- Storage Affected Rule ---
 
+// Through the fallback, the integration storage can also be changed by FacetRemoverFacet when it
+// is installed, which the model of the delegatecall does not show (see the methods block).
 rule storageAffected(method f) filtered { f -> !f.isView } {
     env e;
     calldataarg args;

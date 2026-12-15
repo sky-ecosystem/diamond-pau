@@ -349,6 +349,8 @@ definition OWN_NAMESPACE() returns uint8 = NO_NAMESPACE();
 // The facet only writes its own storage: neither the shared addresses, nor the Controller's
 // namespace (integration set, configs and dispatch table), nor any other facet's namespace.
 // Namespaces.spec hooks every field of every namespace, so any write the facet makes is recorded.
+// Controller.spec relies on this rule to model facet calls as leaving its storage unchanged. The
+// one facet that does not use it is FacetRemoverFacet (see FacetRemover.spec).
 rule sharedStorageUntouched(method f) filtered { f -> !f.isView } {
     env e;
     calldataarg args;
