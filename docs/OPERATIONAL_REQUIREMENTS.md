@@ -137,6 +137,7 @@ Amounts sent in the higher-decimals asset must be a multiple of `10 ** (decimals
 | **ERC-7540**       | Pending async deposit/redeem requests                 |
 | **Ethena**         | Pending mint/burn operations, delegated signer status |
 | **Maple**          | Pending redemption requests                           |
+| **Midnight**       | Credit balances, upcoming maturities, realized yields |
 | **OTC**            | Outstanding swap amounts, recharge progress           |
 | **SwapAsset**      | Rate limit utilization on both PAUs, asset pegs       |
 | **UniswapV3**      | Pool price, position value                            |
