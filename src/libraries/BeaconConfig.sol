@@ -34,6 +34,8 @@ import { IMapleController }         from "../facets/maple/IMapleController.sol";
 import { IMapleFacet }              from "../facets/maple/IMapleFacet.sol";
 import { IMerklController }         from "../facets/merkl/IMerklController.sol";
 import { IMerklFacet }              from "../facets/merkl/IMerklFacet.sol";
+import { IMidnightVaultController } from "../facets/midnight-vault/IMidnightVaultController.sol";
+import { IMidnightVaultFacet }      from "../facets/midnight-vault/IMidnightVaultFacet.sol";
 import { INFATHaloController }      from "../facets/nfat-halo/INFATHaloController.sol";
 import { INFATHaloFacet }           from "../facets/nfat-halo/INFATHaloFacet.sol";
 import { INFATPrimeController }     from "../facets/nfat-prime/INFATPrimeController.sol";
@@ -118,6 +120,9 @@ library BeaconConfig {
 
     /// @notice Integration identifier for the Merkl facet.
     bytes32 internal constant MERKL_INTEGRATION = "MERKL_FACET";
+
+    /// @notice Integration identifier for the Midnight vault facet.
+    bytes32 internal constant MIDNIGHT_VAULT_INTEGRATION = "MIDNIGHT_VAULT_FACET";
 
     /// @notice Integration identifier for the NFAT Halo facet.
     bytes32 internal constant NFAT_HALO_INTEGRATION = "NFAT_HALO_FACET";
@@ -1214,6 +1219,132 @@ library BeaconConfig {
      */
     function setMerklIntegration(address beacon, address facet) internal {
         _setIntegration(beacon, buildMerklIntegration(facet));
+    }
+
+    /**********************************************************************************************/
+    /*** MidnightVault Integration                                                              ***/
+    /**********************************************************************************************/
+
+    /**
+     * @notice Builds the Midnight vault facet integration to be set on the beacon.
+     * @param  facet       Address of the deployed MidnightVaultFacet contract.
+     * @return integration The Midnight vault integration id and config.
+     */
+    function buildMidnightVaultIntegration(address facet)
+        internal
+        pure
+        returns (IEnumerableIntegrations.Integration memory integration)
+    {
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](19);
+
+        wires[0] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_setMarketConfig.selector,
+            IMidnightVaultFacet.setMarketConfig.selector
+        );
+
+        wires[1] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_setSubRatifier.selector,
+            IMidnightVaultFacet.setSubRatifier.selector
+        );
+
+        wires[2] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_setMaxRate.selector,
+            IMidnightVaultFacet.setMaxRate.selector
+        );
+
+        wires[3] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_take.selector,
+            IMidnightVaultFacet.take.selector
+        );
+
+        wires[4] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_withdrawToVault.selector,
+            IMidnightVaultFacet.withdrawToVault.selector
+        );
+
+        wires[5] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_ratifyOffer.selector,
+            IMidnightVaultFacet.ratifyOffer.selector
+        );
+
+        wires[6] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_cancelOffer.selector,
+            IMidnightVaultFacet.cancelOffer.selector
+        );
+
+        wires[7] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_midnight.selector,
+            IMidnightVaultFacet.midnight.selector
+        );
+
+        wires[8] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_adapterFactory.selector,
+            IMidnightVaultFacet.adapterFactory.selector
+        );
+
+        wires[9] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_vaultFactory.selector,
+            IMidnightVaultFacet.vaultFactory.selector
+        );
+
+        wires[10] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_getMarketConfig.selector,
+            IMidnightVaultFacet.getMarketConfig.selector
+        );
+
+        wires[11] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_isSubRatifierEnabled.selector,
+            IMidnightVaultFacet.isSubRatifierEnabled.selector
+        );
+
+        wires[12] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_getOffer.selector,
+            IMidnightVaultFacet.getOffer.selector
+        );
+
+        wires[13] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_getBuyRateLimitKey.selector,
+            IMidnightVaultFacet.getBuyRateLimitKey.selector
+        );
+
+        wires[14] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_getSellRateLimitKey.selector,
+            IMidnightVaultFacet.getSellRateLimitKey.selector
+        );
+
+        wires[15] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_getWithdrawRateLimitKey.selector,
+            IMidnightVaultFacet.getWithdrawRateLimitKey.selector
+        );
+
+        wires[16] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_buyPriceCeiling.selector,
+            IMidnightVaultFacet.buyPriceCeiling.selector
+        );
+
+        wires[17] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_sellPriceFloor.selector,
+            IMidnightVaultFacet.sellPriceFloor.selector
+        );
+
+        wires[18] = IEnumerableIntegrations.Wire(
+            IMidnightVaultController.midnightVault_VERSION.selector,
+            IFacet.VERSION.selector
+        );
+
+        integration = IEnumerableIntegrations.Integration({
+            id     : MIDNIGHT_VAULT_INTEGRATION,
+            config : IEnumerableIntegrations.Config({ facet : facet, wires : wires })
+        });
+    }
+
+    /**
+     * @notice Configures the Midnight vault facet integration on the beacon.
+     * @param  beacon Address of the Sky Diamond PAU Beacon.
+     * @param  facet  Address of the deployed MidnightVaultFacet contract.
+     */
+    function setMidnightVaultIntegration(address beacon, address facet) internal {
+        _setIntegration(beacon, buildMidnightVaultIntegration(facet));
     }
 
     /**********************************************************************************************/
