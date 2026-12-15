@@ -108,9 +108,6 @@ contract LayerZeroFacet is ILayerZeroFacet, Facet {
     /*** External Interactive Allocator Functions                                               ***/
     /**********************************************************************************************/
 
-    // NOTE: !!! This function was deployed without integration testing !!!
-    //       KEEP RATE LIMIT AT ZERO until LayerZero dependencies are live and
-    //       all functionality has been thoroughly integration tested.
     /// @inheritdoc ILayerZeroFacet
     function transfer(address oft, uint256 amount, uint32 destinationEndpointId)
         external
@@ -133,9 +130,6 @@ contract LayerZeroFacet is ILayerZeroFacet, Facet {
             amount
         );
 
-        // NOTE: Full integration testing of this logic is not possible without OFTs with
-        //       approvalRequired == false. Add integration testing for this case before using in
-        //       production.
         bool approvalRequired = ILayerZeroLike(oft).approvalRequired();
 
         if (approvalRequired) {
