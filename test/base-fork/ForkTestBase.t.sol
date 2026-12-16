@@ -16,6 +16,7 @@ import { IPSM3 }      from "../../lib/spark-psm/src/PSM3.sol";
 
 import { AaveFacet }          from "../../src/facets/aave/AaveFacet.sol";
 import { ERC4626Facet }       from "../../src/facets/erc4626/ERC4626Facet.sol";
+import { FacetRemoverFacet }  from "../../src/facets/facet-remover/FacetRemoverFacet.sol";
 import { MerklFacet }         from "../../src/facets/merkl/MerklFacet.sol";
 import { PendleFacet }        from "../../src/facets/pendle/PendleFacet.sol";
 import { PSM3Facet }          from "../../src/facets/psm3/PSM3Facet.sol";
@@ -144,6 +145,7 @@ abstract contract ForkTestBase is Test {
 
         _onboardAave();
         _onboardERC4626();
+        _onboardFacetRemover();
         _onboardMerkl();
         _onboardPendle();
         _onboardPSM3();
@@ -162,15 +164,16 @@ abstract contract ForkTestBase is Test {
         //       logic that calls into AccessControls to perform grants and revocations.
         accessControls.setRoleAdmin(ALLOCATOR_ROLE, ALLOCATOR_ADMIN_ROLE);
 
-        bytes32[] memory integrationIds = new bytes32[](8);
+        bytes32[] memory integrationIds = new bytes32[](9);
         integrationIds[0] = "AAVE_FACET";
         integrationIds[1] = "ERC4626_FACET";
-        integrationIds[2] = "MERKL_FACET";
-        integrationIds[3] = "PENDLE_FACET";
-        integrationIds[4] = "PSM3_FACET";
-        integrationIds[5] = "SPARK_VAULT_FACET";
-        integrationIds[6] = "TRANSFER_ASSET_FACET";
-        integrationIds[7] = "UNISWAP_V3_FACET";
+        integrationIds[2] = "FACET_REMOVER_FACET";
+        integrationIds[3] = "MERKL_FACET";
+        integrationIds[4] = "PENDLE_FACET";
+        integrationIds[5] = "PSM3_FACET";
+        integrationIds[6] = "SPARK_VAULT_FACET";
+        integrationIds[7] = "TRANSFER_ASSET_FACET";
+        integrationIds[8] = "UNISWAP_V3_FACET";
 
         foreignController.updateIntegrations(integrationIds);
 
@@ -259,6 +262,12 @@ abstract contract ForkTestBase is Test {
         address erc4626Facet = address(new ERC4626Facet());
         vm.label(erc4626Facet, "ERC4626Facet");
         BeaconConfig.setERC4626Integration(address(beacon), erc4626Facet);
+    }
+
+    function _onboardFacetRemover() internal {
+        address facetRemoverFacet = address(new FacetRemoverFacet());
+        vm.label(facetRemoverFacet, "FacetRemoverFacet");
+        BeaconConfig.setFacetRemoverIntegration(address(beacon), facetRemoverFacet);
     }
 
     function _onboardMerkl() internal {

@@ -22,6 +22,7 @@ import { Centrifuge_TestBase }               from "./Centrifuge.t.sol";
 import { Curve_TestBase }                    from "./Curve.t.sol";
 import { ERC4626_SUSDS_TestBase }            from "./ERC4626.t.sol";
 import { MainnetController_Ethena_E2ETests } from "./Ethena.t.sol";
+import { FacetRemover_TestBase }             from "./FacetRemover.t.sol";
 import { Farm_TestBase }                     from "./Farm.t.sol";
 import { LayerZero_TestBase }                from "./LayerZero.t.sol";
 import { Maple_TestBase }                    from "./Maple.t.sol";
@@ -385,6 +386,62 @@ contract MainnetController_Ethena_Attack_Tests is MainnetController_Ethena_E2ETe
 
         assertEq(usde.balanceOf(address(almProxy)), 1_000_000e18 + 1);
         assertEq(usde.balanceOf(silo),              startingSiloBalance);
+    }
+
+}
+
+contract MainnetController_FacetRemover_Attack_Tests is FacetRemover_TestBase {
+
+    function test_attack_compromisedFacetRemover_removingAllIntegrations() external {
+        bytes32[] memory ids = _allOtherIntegrationIds();
+
+        uint256 integrationCount = mainnetController.integrations().length;
+
+        vm.prank(Ethereum.SPARK_PROXY);
+        mainnetController.usds_setVault(vault);
+
+        vm.prank(allocator);
+        mainnetController.usds_mint(1e18);
+
+        // Facet remover is now compromised and removes every integration it can
+        vm.prank(facetRemover);
+        mainnetController.facetRemover_removeIntegrations(ids);
+
+        assertEq(mainnetController.integrations().length, 1);
+
+        // Real allocator cannot operate anymore
+        vm.expectRevert(abi.encodeWithSignature(
+            "CallSelectorNotWired(bytes4)",
+            mainnetController.usds_mint.selector
+        ));
+        vm.prank(allocator);
+        mainnetController.usds_mint(1e18);
+
+        // No funds moved: the attack is a DOS only
+        assertEq(usds.balanceOf(address(almProxy)), 1e18);
+
+        // Admin can remove the compromised facet remover and install the integrations again
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        accessControls.revokeRole(FACET_REMOVER_ROLE, facetRemover);
+        mainnetController.updateIntegrations(ids);
+        vm.stopPrank();
+
+        assertEq(mainnetController.integrations().length, integrationCount);
+
+        // Compromised facet remover cannot perform attack anymore
+        vm.expectRevert(abi.encodeWithSignature(
+            "AccessControlUnauthorizedAccount(address,bytes32)",
+            facetRemover,
+            FACET_REMOVER_ROLE
+        ));
+        vm.prank(facetRemover);
+        mainnetController.facetRemover_removeIntegrations(ids);
+
+        // Real allocator can operate again, with rate limits and facet configuration untouched
+        vm.prank(allocator);
+        mainnetController.usds_mint(1e18);
+
+        assertEq(usds.balanceOf(address(almProxy)), 2e18);
     }
 
 }

@@ -13,6 +13,7 @@ import { IDAIUSDSController }       from "../../src/facets/dai-usds/IDAIUSDSCont
 import { IERC4626Controller }       from "../../src/facets/erc4626/IERC4626Controller.sol";
 import { IERC7540Controller }       from "../../src/facets/erc7540/IERC7540Controller.sol";
 import { IEthenaController }        from "../../src/facets/ethena/IEthenaController.sol";
+import { IFacetRemoverController }  from "../../src/facets/facet-remover/IFacetRemoverController.sol";
 import { IFarmController }          from "../../src/facets/farm/IFarmController.sol";
 import { ILayerZeroController }     from "../../src/facets/layer-zero/ILayerZeroController.sol";
 import { IMapleController }         from "../../src/facets/maple/IMapleController.sol";
@@ -45,6 +46,7 @@ interface IMainnetControllerFull is
     IERC4626Controller,
     IERC7540Controller,
     IEthenaController,
+    IFacetRemoverController,
     IFarmController,
     ILayerZeroController,
     IMapleController,

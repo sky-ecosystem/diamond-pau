@@ -12,8 +12,9 @@ import { Avalanche } from "../../lib/grove-address-registry/src/Avalanche.sol";
 import { PSM3Deploy } from "../../lib/spark-psm/deploy/PSM3Deploy.sol";
 import { IPSM3 }      from "../../lib/spark-psm/src/PSM3.sol";
 
-import { CentrifugeFacet } from "../../src/facets/centrifuge/CentrifugeFacet.sol";
-import { ERC7540Facet }    from "../../src/facets/erc7540/ERC7540Facet.sol";
+import { CentrifugeFacet }   from "../../src/facets/centrifuge/CentrifugeFacet.sol";
+import { ERC7540Facet }      from "../../src/facets/erc7540/ERC7540Facet.sol";
+import { FacetRemoverFacet } from "../../src/facets/facet-remover/FacetRemoverFacet.sol";
 
 import { IAccessControls } from "../../src/interfaces/IAccessControls.sol";
 import { IALMProxy }       from "../../src/interfaces/IALMProxy.sol";
@@ -50,6 +51,11 @@ contract ForkTestBase is Test {
     bytes32 constant ALLOCATOR_ROLE       = keccak256("ALLOCATOR_ROLE");
     bytes32 constant ALLOCATOR_ADMIN_ROLE = keccak256("ALLOCATOR_ADMIN_ROLE");
     bytes32 constant DEFAULT_ADMIN_ROLE   = 0x00;
+
+    // keccak256(abi.encode(uint256(keccak256("openzeppelin.storage.ReentrancyGuard")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 internal constant _REENTRANCY_GUARD_SLOT        = 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00;
+    bytes32 internal constant _REENTRANCY_GUARD_NOT_ENTERED = bytes32(uint256(1));
+    bytes32 internal constant _REENTRANCY_GUARD_ENTERED     = bytes32(uint256(2));
 
     address pocket   = makeAddr("pocket");
     address skyAdmin = makeAddr("skyAdmin");
@@ -139,6 +145,7 @@ contract ForkTestBase is Test {
 
         _onboardCentrifuge();
         _onboardERC7540();
+        _onboardFacetRemover();
 
         vm.stopPrank();
 
@@ -151,9 +158,10 @@ contract ForkTestBase is Test {
         //       logic that calls into AccessControls to perform grants and revocations.
         accessControls.setRoleAdmin(ALLOCATOR_ROLE, ALLOCATOR_ADMIN_ROLE);
 
-        bytes32[] memory integrationIds = new bytes32[](2);
+        bytes32[] memory integrationIds = new bytes32[](3);
         integrationIds[0] = "CENTRIFUGE_FACET";
         integrationIds[1] = "ERC7540_FACET";
+        integrationIds[2] = "FACET_REMOVER_FACET";
 
         foreignController.updateIntegrations(integrationIds);
 
@@ -163,6 +171,25 @@ contract ForkTestBase is Test {
     // Default configuration for the fork, can be overridden in inheriting tests
     function _getBlock() internal pure virtual returns (uint256) {
         return 65896755;  // July 22, 2025
+    }
+
+    function _setControllerEntered() internal {
+        vm.store(address(foreignController), _REENTRANCY_GUARD_SLOT, _REENTRANCY_GUARD_ENTERED);
+    }
+
+    function _assertReentrancyGuardWrittenToTwice() internal {
+        ( , bytes32[] memory writeSlots ) = vm.accesses(address(foreignController));
+
+        uint256 count = 0;
+
+        for (uint256 i = 0; i < writeSlots.length; ++i) {
+            if (writeSlots[i] != _REENTRANCY_GUARD_SLOT) continue;
+
+            ++count;
+        }
+
+        assertEq(count, 2);
+        assertEq(vm.load(address(foreignController), _REENTRANCY_GUARD_SLOT), _REENTRANCY_GUARD_NOT_ENTERED);
     }
 
     /**********************************************************************************************/
@@ -179,6 +206,12 @@ contract ForkTestBase is Test {
         address erc7540Facet = address(new ERC7540Facet());
         vm.label(erc7540Facet, "ERC7540Facet");
         BeaconConfig.setERC7540Integration(address(beacon), erc7540Facet);
+    }
+
+    function _onboardFacetRemover() internal {
+        address facetRemoverFacet = address(new FacetRemoverFacet());
+        vm.label(facetRemoverFacet, "FacetRemoverFacet");
+        BeaconConfig.setFacetRemoverIntegration(address(beacon), facetRemoverFacet);
     }
 
 }

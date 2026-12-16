@@ -115,6 +115,23 @@ Amounts sent in the higher-decimals asset must be a multiple of `10 ** (decimals
 
 ---
 
+## Facet Remover Onboarding
+
+### Role Holder
+
+`FACET_REMOVER_ROLE` should be held by an account that can act faster than governance (e.g. a security multisig). The holder is trusted for liveness: it can remove every other integration from the Controller, including withdrawal paths, and only governance can install them again.
+
+### Onboarding Process
+
+1. Wire `FacetRemoverFacet` on the PAU (set the integration on the Beacon and sync it with `updateIntegrations`). The facet is optional and has no effect on a Controller that has not synced it.
+2. Grant `FACET_REMOVER_ROLE` on the Controller's `AccessControls`, e.g. with `PAUInit.addFacetRemover`. The role must have no members when `PAUInit.init` runs, so it is granted after initialization.
+
+### After a Removal
+
+Governance restores a removed integration by syncing it again with `updateIntegrations`. Rate limits and facet configuration are not affected by a removal, so they do not need to be set again.
+
+---
+
 ## General Onboarding Process
 
 1. **Verify protocol compatibility** with PAU requirements
@@ -136,6 +153,7 @@ Amounts sent in the higher-decimals asset must be a multiple of `10 ** (decimals
 | **ERC-4626**       | Exchange rate changes, share price manipulation       |
 | **ERC-7540**       | Pending async deposit/redeem requests                 |
 | **Ethena**         | Pending mint/burn operations, delegated signer status |
+| **FacetRemover**   | `IntegrationRemoved` events, role membership          |
 | **Maple**          | Pending redemption requests                           |
 | **OTC**            | Outstanding swap amounts, recharge progress           |
 | **SwapAsset**      | Rate limit utilization on both PAUs, asset pegs       |

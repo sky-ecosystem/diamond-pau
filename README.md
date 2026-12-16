@@ -93,6 +93,7 @@ Particularly for the UniswapV4 integration, since the pools being interacted wit
 
 - **`DEFAULT_ADMIN_ROLE`**: Fully trusted, run by governance
 - **`ALLOCATOR_ROLE`**: Assumed compromisable - logic prevents unauthorized value movement
+- **`FACET_REMOVER_ROLE`**: Optional, trusted - can remove integrations from a controller that has `FacetRemoverFacet` installed, but cannot add or change any
   See [Security Documentation](./docs/SECURITY.md) for complete trust assumptions and mitigations.
 
 ### Audits
