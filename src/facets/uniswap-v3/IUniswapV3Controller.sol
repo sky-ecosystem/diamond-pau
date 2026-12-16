@@ -19,6 +19,8 @@ interface IUniswapV3Controller {
 
     function uniswapV3_setMaxSlippage(address pool, uint256 maxSlippage) external;
 
+    function uniswapV3_setSwapMaxSlippage(address pool, uint256 swapMaxSlippage) external;
+
     function uniswapV3_setMaxTickDelta(address pool, uint24 maxTickDelta) external;
 
     function uniswapV3_setLiquidityLowerTickBound(address pool, int24 lowerTickBound) external;
@@ -76,6 +78,8 @@ interface IUniswapV3Controller {
     function uniswapV3_getMaxSlippage(address pool) external view returns (uint256);
 
     function uniswapV3_getMaxTickDelta(address pool) external view returns (uint24);
+
+    function uniswapV3_getSwapMaxSlippage(address pool) external view returns (uint256);
 
     function uniswapV3_getSwapRateLimitKey(address pool, address token)
         external

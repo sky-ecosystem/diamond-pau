@@ -141,6 +141,7 @@ abstract contract UniswapV3_TestBase is ForkTestBase {
         rateLimits.setRateLimitData(uniswapV3_AusdUsdsPool_UsdsRemoveLiquidityKey,      1_000_000e18, uint256(1_000_000e18) / 1 days);
 
         foreignController.uniswapV3_setMaxSlippage(_getPool(), 0.98e18);
+        foreignController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.98e18);
         foreignController.uniswapV3_setMaxTickDelta(_getPool(), 200);
 
         // Pools are new so need a shorter twap for testing
@@ -295,6 +296,185 @@ contract ForeignController_UniswapV3_Swap_Tests is UniswapV3_TestBase {
             1,
             100
         );
+        vm.stopPrank();
+    }
+
+    function test_swapUniswapV3_swapMaxSlippageNotSet() public {
+        vm.startPrank(Base.SPARK_EXECUTOR);
+        foreignController.uniswapV3_setSwapMaxSlippage(_getPool(), 0);
+        vm.stopPrank();
+
+        vm.startPrank(allocator);
+        vm.expectRevert("UniswapV3Facet/swap-max-slippage-not-set");
+        foreignController.uniswapV3_swap(
+            _getPool(),
+            address(token0),
+            1,
+            1,
+            100
+        );
+        vm.stopPrank();
+    }
+
+}
+
+contract ForeignController_UniswapV3_Swap_PriceAnchorTests is UniswapV3_TestBase {
+
+    int24 internal constant PRICE_OFFSET_TICKS = 150;
+
+    uint256 internal constant BLOCK_TIME = 2 seconds;
+
+    function setUp() public override {
+        super.setUp();
+
+        IUniswapV3PoolLike(_getPool()).increaseObservationCardinalityNext(16);
+
+        vm.startPrank(Base.SPARK_EXECUTOR);
+        foreignController.uniswapV3_setSwapMaxSlippage(_getPool(), 0.999e18);
+        vm.stopPrank();
+
+        _mintPosition(stranger, initTick - 1000, initTick + 1000, _token0Units(1_000_000), _token1Units(1_000_000));
+    }
+
+    function _mintPosition(
+        address owner,
+        int24   tickLower,
+        int24   tickUpper,
+        uint256 amount0,
+        uint256 amount1
+    )
+        internal
+    {
+        deal(address(token0), owner, amount0);
+        deal(address(token1), owner, amount1);
+
+        vm.startPrank(owner);
+        token0.approve(UNISWAP_V3_POSITION_MANAGER, amount0);
+        token1.approve(UNISWAP_V3_POSITION_MANAGER, amount1);
+
+        INonfungiblePositionManager(UNISWAP_V3_POSITION_MANAGER).mint(
+            INonfungiblePositionManager.MintParams({
+                token0         : address(token0),
+                token1         : address(token1),
+                fee            : poolFee,
+                tickLower      : tickLower,
+                tickUpper      : tickUpper,
+                amount0Desired : amount0,
+                amount1Desired : amount1,
+                amount0Min     : 0,
+                amount1Min     : 0,
+                recipient      : owner,
+                deadline       : block.timestamp + 1 hours
+            })
+        );
+        vm.stopPrank();
+    }
+
+    function _pushSpot(int24 targetTick) internal {
+        uint160 targetSqrtPriceX96 = TickMath.getSqrtRatioAtTick(targetTick);
+
+        ( uint160 sqrtPriceX96, , , , , , ) = IUniswapV3PoolLike(_getPool()).slot0();
+
+        IERC20  tokenIn  = targetSqrtPriceX96 < sqrtPriceX96 ? token0 : token1;
+        IERC20  tokenOut = tokenIn == token0 ? token1 : token0;
+        uint256 amountIn = 1_000_000_000 * 10 ** uint256(tokenIn.decimals());
+
+        deal(address(tokenIn), stranger, amountIn);
+
+        vm.startPrank(stranger);
+        tokenIn.approve(UNISWAP_V3_ROUTER, amountIn);
+
+        ISwapRouter(UNISWAP_V3_ROUTER).exactInputSingle(ISwapRouter.ExactInputSingleParams({
+            tokenIn           : address(tokenIn),
+            tokenOut          : address(tokenOut),
+            fee               : poolFee,
+            recipient         : stranger,
+            amountIn          : amountIn,
+            amountOutMinimum  : 0,
+            sqrtPriceLimitX96 : targetSqrtPriceX96
+        }));
+        vm.stopPrank();
+
+        ( sqrtPriceX96, , , , , , ) = IUniswapV3PoolLike(_getPool()).slot0();
+
+        assertEq(sqrtPriceX96, targetSqrtPriceX96);
+    }
+
+    function _advanceBlocks(uint256 blocks) internal {
+        vm.roll(block.number + blocks);
+        vm.warp(block.timestamp + blocks * BLOCK_TIME);
+    }
+
+    function _token0Units(uint256 amount) internal view returns (uint256) {
+        return amount * 10 ** uint256(token0Decimals);
+    }
+
+    function _token1Units(uint256 amount) internal view returns (uint256) {
+        return amount * 10 ** uint256(IERC20(address(token1)).decimals());
+    }
+
+    function test_swapUniswapV3_revertsWhenRealizedPriceBelowSwapMaxSlippage() public {
+        _pushSpot(initTick - PRICE_OFFSET_TICKS);
+
+        uint256 amountIn = _token0Units(100_000);
+
+        deal(address(token0), address(almProxy), amountIn);
+
+        vm.startPrank(allocator);
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        foreignController.uniswapV3_swap(_getPool(), address(token0), amountIn, 1, 200);
+        vm.stopPrank();
+    }
+
+    function test_swapUniswapV3_revertsBelowSwapMaxSlippageWithLooseMaxSlippage() public {
+        vm.startPrank(Base.SPARK_EXECUTOR);
+        foreignController.uniswapV3_setMaxSlippage(_getPool(), 1);
+        vm.stopPrank();
+
+        _pushSpot(initTick - PRICE_OFFSET_TICKS);
+
+        uint256 amountIn = _token0Units(100_000);
+
+        deal(address(token0), address(almProxy), amountIn);
+
+        vm.startPrank(allocator);
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        foreignController.uniswapV3_swap(_getPool(), address(token0), amountIn, 1, 200);
+        vm.stopPrank();
+    }
+
+    function test_swapUniswapV3_restoresTowardPeg() public {
+        _pushSpot(initTick - PRICE_OFFSET_TICKS);
+
+        _advanceBlocks(1 hours / BLOCK_TIME);
+
+        uint256 amountIn = _token1Units(50_000);
+
+        deal(address(token1), address(almProxy), amountIn);
+
+        vm.startPrank(allocator);
+        uint256 amountOut = foreignController.uniswapV3_swap(_getPool(), address(token1), amountIn, 1, 200);
+        vm.stopPrank();
+
+        assertGt(amountOut, _token0Units(50_000), "swap toward 1:1 should receive more than 1:1");
+    }
+
+    function test_swapUniswapV3_revertsWhenOvershootingPeg() public {
+        _pushSpot(initTick - PRICE_OFFSET_TICKS);
+
+        _advanceBlocks(1 hours / BLOCK_TIME);
+
+        vm.startPrank(Base.SPARK_EXECUTOR);
+        foreignController.uniswapV3_setMaxTickDelta(_getPool(), 1000);
+        vm.stopPrank();
+
+        uint256 amountIn = _token1Units(1_000_000);
+
+        deal(address(token1), address(almProxy), amountIn);
+
+        vm.startPrank(allocator);
+        vm.expectRevert("UniswapV3Facet/amount-out-below-bound");
+        foreignController.uniswapV3_swap(_getPool(), address(token1), amountIn, 1, 1000);
         vm.stopPrank();
     }
 
