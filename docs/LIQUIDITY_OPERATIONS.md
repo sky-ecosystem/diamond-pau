@@ -146,7 +146,7 @@ The raw price at each tick of a position (token1 base units per token0 base unit
 tickUsdPrice = rawPrice * (usdPrice1 / unit1) / (usdPrice0 / unit0)
 ```
 
-The converted price is rounded down at the lower tick and up at the upper tick, i.e. in the most restrictive direction. This makes the limits independent of token decimals, and they do not need to be updated as vault yield accrues. As the conversion scales all prices of a pool by the same factor, `maxTickSpacing` bounds the width of a position equally in USD terms.
+The converted price is rounded down at the lower tick and up at the upper tick, i.e. in the most restrictive direction. This makes the limits independent of token decimals, and they do not need to be updated as vault yield accrues. The ticks of an existing position are fixed in raw terms though, so their USD price drifts with vault yield and eventually leaves the limits, which must be sized with that drift in mind (see [Uniswap V4 Token Configuration](./OPERATIONAL_REQUIREMENTS.md#uniswap-v4-token-configuration)). As the conversion scales all prices of a pool by the same factor, `maxTickSpacing` bounds the width of a position equally in USD terms.
 
 Passing all zeros clears the limits, which disables `mintPosition` and `increasePosition`. Position ticks are re-checked against the current limits on every `increasePosition`.
 
