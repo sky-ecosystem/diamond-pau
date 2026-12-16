@@ -8,6 +8,7 @@ import { Base } from "../../lib/spark-address-registry/src/Base.sol";
 import { IController }             from "../../src/interfaces/IController.sol";
 import { IEnumerableIntegrations } from "../../src/interfaces/IEnumerableIntegrations.sol";
 
+import { IFacet }                   from "../../src/facets/IFacet.sol";
 import { IAaveController }          from "../../src/facets/aave/IAaveController.sol";
 import { IPSM3Controller }          from "../../src/facets/psm3/IPSM3Controller.sol";
 import { ITransferAssetController } from "../../src/facets/transfer-asset/ITransferAssetController.sol";
@@ -18,6 +19,7 @@ abstract contract FacetRemover_TestBase is ForkTestBase {
 
     bytes32 internal constant FACET_REMOVER_ROLE = keccak256("FACET_REMOVER_ROLE");
 
+    bytes32 internal constant AAVE_ID           = "AAVE_FACET";
     bytes32 internal constant FACET_REMOVER_ID  = "FACET_REMOVER_FACET";
     bytes32 internal constant PSM3_ID           = "PSM3_FACET";
     bytes32 internal constant TRANSFER_ASSET_ID = "TRANSFER_ASSET_FACET";
@@ -34,6 +36,12 @@ abstract contract FacetRemover_TestBase is ForkTestBase {
     function _ids(bytes32 id) internal pure returns (bytes32[] memory ids) {
         ids    = new bytes32[](1);
         ids[0] = id;
+    }
+
+    // The version of the facet serving an installed integration, read from the facet itself so
+    // that the tests do not depend on the version of other facets.
+    function _facetVersion(bytes32 id) internal view returns (string memory) {
+        return IFacet(foreignController.getConfig(id).facet).VERSION();
     }
 
     // All integrations installed on the controller, except the facet remover itself.
@@ -111,8 +119,8 @@ contract ForeignController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
     function test_removeIntegrations() external {
         uint256 integrationCount = foreignController.integrations().length;
 
-        assertEq(foreignController.psm3_VERSION(),          "1.0.0");
-        assertEq(foreignController.transferAsset_VERSION(), "1.0.0");
+        assertEq(foreignController.psm3_VERSION(),          _facetVersion(PSM3_ID));
+        assertEq(foreignController.transferAsset_VERSION(), _facetVersion(TRANSFER_ASSET_ID));
 
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = PSM3_ID;
@@ -152,7 +160,7 @@ contract ForeignController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
         foreignController.transferAsset_transfer(Base.USDC, makeAddr("receiver"), 1e6);
 
         // The other integrations are unaffected, including the facet remover itself.
-        assertEq(foreignController.aave_VERSION(),         "1.0.0");
+        assertEq(foreignController.aave_VERSION(),         _facetVersion(AAVE_ID));
         assertEq(foreignController.facetRemover_VERSION(), "1.0.0");
 
         // The admin can install the removed integrations again from the beacon.
@@ -161,8 +169,8 @@ contract ForeignController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
 
         assertEq(foreignController.integrations().length, integrationCount);
 
-        assertEq(foreignController.psm3_VERSION(),          "1.0.0");
-        assertEq(foreignController.transferAsset_VERSION(), "1.0.0");
+        assertEq(foreignController.psm3_VERSION(),          _facetVersion(PSM3_ID));
+        assertEq(foreignController.transferAsset_VERSION(), _facetVersion(TRANSFER_ASSET_ID));
     }
 
     function test_removeIntegrations_allOtherIntegrations() external {
