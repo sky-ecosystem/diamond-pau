@@ -154,10 +154,11 @@ Rate limit keys (hash of function identifier + address) act as an implicit white
 
 **Response:**
 
-1. No funds at risk: the role can only remove integrations, and rate limits, facet configuration and positions are untouched
-2. Governance revokes `FACET_REMOVER_ROLE` from the compromised account
-3. Governance installs the removed integrations again with `updateIntegrations`
-4. Recovery procedure documented in `Attacks.t.sol`
+1. The attacker cannot move funds: the role can only remove integrations, and rate limits, facet configuration and positions are untouched
+2. Funds are still exposed indirectly: while the integrations are missing, positions in external protocols cannot be withdrawn or unwound, so a loss that a quick exit would have avoided cannot be avoided until step 4
+3. Governance revokes `FACET_REMOVER_ROLE` from the compromised account
+4. Governance installs the removed integrations again with `updateIntegrations`
+5. Recovery procedure documented in `Attacks.t.sol`
 
 ---
 
