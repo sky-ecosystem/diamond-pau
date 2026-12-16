@@ -55,15 +55,7 @@ contract FacetRemoverFacet is IFacetRemoverFacet, Facet {
     /**********************************************************************************************/
 
     /// @inheritdoc IFacetRemoverFacet
-    address public immutable override self;
-
-    /**********************************************************************************************/
-    /*** Constructor                                                                            ***/
-    /**********************************************************************************************/
-
-    constructor() {
-        self = address(this);
-    }
+    address public immutable override self = address(this);
 
     /**********************************************************************************************/
     /*** External Interactive Facet Remover Functions                                           ***/
