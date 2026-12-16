@@ -8,6 +8,7 @@ import { Ethereum } from "../../lib/spark-address-registry/src/Ethereum.sol";
 import { IController }             from "../../src/interfaces/IController.sol";
 import { IEnumerableIntegrations } from "../../src/interfaces/IEnumerableIntegrations.sol";
 
+import { IFacet }                  from "../../src/facets/IFacet.sol";
 import { IPSMController }          from "../../src/facets/psm/IPSMController.sol";
 import { IUniswapV3Controller }    from "../../src/facets/uniswap-v3/IUniswapV3Controller.sol";
 import { IWrapProxyETHController } from "../../src/facets/wrap-proxy-eth/IWrapProxyETHController.sol";
@@ -19,6 +20,7 @@ abstract contract FacetRemover_TestBase is ForkTestBase {
     bytes32 internal constant FACET_REMOVER_ROLE = keccak256("FACET_REMOVER_ROLE");
 
     bytes32 internal constant FACET_REMOVER_ID  = "FACET_REMOVER_FACET";
+    bytes32 internal constant PSM_ID            = "PSM_FACET";
     bytes32 internal constant UNISWAP_V3_ID     = "UNISWAP_V3_FACET";
     bytes32 internal constant WRAP_PROXY_ETH_ID = "WRAP_PROXY_ETH_FACET";
 
@@ -34,6 +36,12 @@ abstract contract FacetRemover_TestBase is ForkTestBase {
     function _ids(bytes32 id) internal pure returns (bytes32[] memory ids) {
         ids    = new bytes32[](1);
         ids[0] = id;
+    }
+
+    // The version of the facet serving an installed integration, read from the facet itself so
+    // that the tests do not depend on the version of other facets.
+    function _facetVersion(bytes32 id) internal view returns (string memory) {
+        return IFacet(mainnetController.getConfig(id).facet).VERSION();
     }
 
     // All integrations installed on the controller, except the facet remover itself.
@@ -111,8 +119,8 @@ contract MainnetController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
     function test_removeIntegrations() external {
         uint256 integrationCount = mainnetController.integrations().length;
 
-        assertEq(mainnetController.uniswapV3_VERSION(),    "1.0.0");
-        assertEq(mainnetController.wrapProxyETH_VERSION(), "1.0.0");
+        assertEq(mainnetController.uniswapV3_VERSION(),    _facetVersion(UNISWAP_V3_ID));
+        assertEq(mainnetController.wrapProxyETH_VERSION(), _facetVersion(WRAP_PROXY_ETH_ID));
 
         bytes32[] memory ids = new bytes32[](2);
         ids[0] = UNISWAP_V3_ID;
@@ -152,7 +160,7 @@ contract MainnetController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
         mainnetController.wrapProxyETH_wrapAll();
 
         // The other integrations are unaffected, including the facet remover itself.
-        assertEq(mainnetController.psm_VERSION(),          "1.0.0");
+        assertEq(mainnetController.psm_VERSION(),          _facetVersion(PSM_ID));
         assertEq(mainnetController.facetRemover_VERSION(), "1.0.0");
 
         // The admin can install the removed integrations again from the beacon.
@@ -161,8 +169,8 @@ contract MainnetController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
 
         assertEq(mainnetController.integrations().length, integrationCount);
 
-        assertEq(mainnetController.uniswapV3_VERSION(),    "1.0.0");
-        assertEq(mainnetController.wrapProxyETH_VERSION(), "1.0.0");
+        assertEq(mainnetController.uniswapV3_VERSION(),    _facetVersion(UNISWAP_V3_ID));
+        assertEq(mainnetController.wrapProxyETH_VERSION(), _facetVersion(WRAP_PROXY_ETH_ID));
     }
 
     function test_removeIntegrations_allOtherIntegrations() external {

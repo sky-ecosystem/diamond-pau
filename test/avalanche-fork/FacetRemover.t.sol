@@ -6,6 +6,7 @@ import { ReentrancyGuard } from "../../lib/openzeppelin-contracts/contracts/util
 import { IController }             from "../../src/interfaces/IController.sol";
 import { IEnumerableIntegrations } from "../../src/interfaces/IEnumerableIntegrations.sol";
 
+import { IFacet }                from "../../src/facets/IFacet.sol";
 import { ICentrifugeController } from "../../src/facets/centrifuge/ICentrifugeController.sol";
 import { IERC7540Controller }    from "../../src/facets/erc7540/IERC7540Controller.sol";
 
@@ -16,6 +17,7 @@ abstract contract FacetRemover_TestBase is ForkTestBase {
     bytes32 internal constant FACET_REMOVER_ROLE = keccak256("FACET_REMOVER_ROLE");
 
     bytes32 internal constant CENTRIFUGE_ID    = "CENTRIFUGE_FACET";
+    bytes32 internal constant ERC7540_ID       = "ERC7540_FACET";
     bytes32 internal constant FACET_REMOVER_ID = "FACET_REMOVER_FACET";
 
     address internal facetRemover = makeAddr("facetRemover");
@@ -30,6 +32,12 @@ abstract contract FacetRemover_TestBase is ForkTestBase {
     function _ids(bytes32 id) internal pure returns (bytes32[] memory ids) {
         ids    = new bytes32[](1);
         ids[0] = id;
+    }
+
+    // The version of the facet serving an installed integration, read from the facet itself so
+    // that the tests do not depend on the version of other facets.
+    function _facetVersion(bytes32 id) internal view returns (string memory) {
+        return IFacet(foreignController.getConfig(id).facet).VERSION();
     }
 
     // All integrations installed on the controller, except the facet remover itself.
@@ -107,7 +115,7 @@ contract ForeignController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
     function test_removeIntegrations() external {
         uint256 integrationCount = foreignController.integrations().length;
 
-        assertEq(foreignController.centrifuge_VERSION(), "1.0.0");
+        assertEq(foreignController.centrifuge_VERSION(), _facetVersion(CENTRIFUGE_ID));
 
         bytes32[] memory ids = _ids(CENTRIFUGE_ID);
 
@@ -140,7 +148,7 @@ contract ForeignController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
         foreignController.centrifuge_cancelDepositRequest(makeAddr("token"));
 
         // The other integrations are unaffected, including the facet remover itself.
-        assertEq(foreignController.erc7540_VERSION(),      "1.0.0");
+        assertEq(foreignController.erc7540_VERSION(),      _facetVersion(ERC7540_ID));
         assertEq(foreignController.facetRemover_VERSION(), "1.0.0");
 
         // The admin can install the removed integrations again from the beacon.
@@ -149,7 +157,7 @@ contract ForeignController_FacetRemover_RemoveIntegrations_Tests is FacetRemover
 
         assertEq(foreignController.integrations().length, integrationCount);
 
-        assertEq(foreignController.centrifuge_VERSION(), "1.0.0");
+        assertEq(foreignController.centrifuge_VERSION(), _facetVersion(CENTRIFUGE_ID));
     }
 
     function test_removeIntegrations_allOtherIntegrations() external {
