@@ -52,6 +52,10 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
     // Max growth of the USD price of vault tokens, well above the yield of the tested vaults.
     uint256 internal constant _MAX_GROWTH_PER_YEAR = 0.2e18;
 
+    // NOTE: Loose by default, so that the pool price check of mints and increases does not
+    //       interfere with tests that move vault rates without moving the pool price.    
+    uint256 internal constant _DEFAULT_MAX_SLIPPAGE = 0.5e18;
+
     // Tick limits are set to the USD prices at the underlying ticks `_fairUnderlyingTick -/+
     // _TICK_RANGE` (roughly 0.999 to 1.001 in USD terms).
     int24 internal constant _TICK_RANGE = 10;
@@ -198,6 +202,8 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE);
 
+        _setMaxSlippage(_DEFAULT_MAX_SLIPPAGE);
+
         deal(_token0, address(almProxy), 10_000_000 * _unit0);
         deal(_token1, address(almProxy), 10_000_000 * _unit1);
     }
@@ -248,6 +254,54 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
             1e18,
             1 << 96
         );
+    }
+
+    // Current USD price (1e18 precision) of the pool, rounded the same way as in the facet.
+    function _getPoolUsdPrice(bool roundUp) internal view returns (uint256) {
+        uint256 sqrtPriceX96 = _getCurrentSqrtPriceX96(_poolId);
+
+        ( uint256 numerator, uint256 denominator ) = _getUsdRatio();
+
+        if (!roundUp) {
+            return FullMath.mulDiv(
+                FullMath.mulDiv(
+                    FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96),
+                    numerator,
+                    denominator
+                ),
+                1e18,
+                1 << 96
+            );
+        }
+
+        return FullMath.mulDivRoundingUp(
+            FullMath.mulDivRoundingUp(
+                FullMath.mulDivRoundingUp(sqrtPriceX96, sqrtPriceX96, 1 << 96),
+                numerator,
+                denominator
+            ),
+            1e18,
+            1 << 96
+        );
+    }
+
+    // Swaps `tokenIn` into the pool from an external account, until the USD price of the pool is
+    // on the respective side of the peg (below it for token0, above it for token1).
+    function _pushPoolUsdPrice(address tokenIn) internal {
+        // NOTE: A separate account is used, as `_user` already has a USDT allowance set, which
+        //       can not be overwritten with another non-zero allowance.
+        address swapper = makeAddr("swapper");
+
+        bool    zeroForOne = tokenIn == _token0;
+        uint128 amountIn   = uint128(1_000 * (zeroForOne ? _unit0 : _unit1));
+
+        for (uint256 i = 0; i < 100; ++i) {
+            _externalSwap(_poolId, swapper, tokenIn, amountIn);
+
+            if (zeroForOne ? _getPoolUsdPrice(true) < 1e18 : _getPoolUsdPrice(false) > 1e18) return;
+        }
+
+        revert("pool-usd-price-not-pushed");
     }
 
     // USD price (1e18 precision) at an underlying tick, i.e. a tick of the equivalent pool between
@@ -541,6 +595,85 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
             IPositionManagerLike(_UNISWAP_V4_POSITION_MANAGER).getPositionLiquidity(tokenId),
             _liquidity * 2
         );
+    }
+
+    /**********************************************************************************************/
+    /*** Pool price tests (all pools)                                                           ***/
+    /**********************************************************************************************/
+
+    function test_uniswapV4_poolPrice_maxSlippageRequired() external {
+        int24 tickLower = _getLowestValidTickLower();
+        int24 tickUpper = _getHighestValidTickUpper();
+
+        uint256 tokenId = _mint(tickLower, tickUpper);
+
+        _setMaxSlippage(0);
+
+        vm.expectRevert("UniswapV4Facet/max-slippage-not-set");
+        this.externalMint(tickLower, tickUpper);
+
+        vm.expectRevert("UniswapV4Facet/max-slippage-not-set");
+        this.externalIncrease(tokenId);
+
+        // Decreasing is not subject to the pool price check.
+        this.externalDecrease(tokenId);
+    }
+
+    function test_uniswapV4_poolPrice_tooLowBoundary() external {
+        int24 tickLower = _getLowestValidTickLower();
+        int24 tickUpper = _getHighestValidTickUpper();
+
+        uint256 tokenId = _mint(tickLower, tickUpper);
+
+        // Token0 is sold into the pool, so that it is worth less than the peg in the pool.
+        _pushPoolUsdPrice(_token0);
+
+        uint256 poolUsdPrice = _getPoolUsdPrice(false);
+
+        assertLt(poolUsdPrice, 1e18);
+
+        _setMaxSlippage(poolUsdPrice + 1);
+
+        vm.expectRevert("UniswapV4Facet/pool-usd-price-too-low");
+        this.externalMint(tickLower, tickUpper);
+
+        vm.expectRevert("UniswapV4Facet/pool-usd-price-too-low");
+        this.externalIncrease(tokenId);
+
+        _setMaxSlippage(poolUsdPrice);
+
+        _mint(tickLower, tickUpper);
+        _increase(tokenId);
+    }
+
+    function test_uniswapV4_poolPrice_tooHighBoundary() external {
+        int24 tickLower = _getLowestValidTickLower();
+        int24 tickUpper = _getHighestValidTickUpper();
+
+        uint256 tokenId = _mint(tickLower, tickUpper);
+
+        // Token1 is sold into the pool, so that token0 is worth more than the peg in the pool.
+        _pushPoolUsdPrice(_token1);
+
+        uint256 poolUsdPrice = _getPoolUsdPrice(true);
+
+        assertGt(poolUsdPrice, 1e18);
+
+        // Highest max slippage for which `poolUsdPrice <= 1e36 / maxSlippage`.
+        uint256 maxSlippage = 1e36 / poolUsdPrice;
+
+        _setMaxSlippage(maxSlippage + 1);
+
+        vm.expectRevert("UniswapV4Facet/pool-usd-price-too-high");
+        this.externalMint(tickLower, tickUpper);
+
+        vm.expectRevert("UniswapV4Facet/pool-usd-price-too-high");
+        this.externalIncrease(tokenId);
+
+        _setMaxSlippage(maxSlippage);
+
+        _mint(tickLower, tickUpper);
+        _increase(tokenId);
     }
 
     /**********************************************************************************************/
@@ -927,6 +1060,10 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         // The position would have been accepted if the manipulated rate was configured.
         _setDefaultTokenConfig(_token0);
         _setDefaultTokenConfig(_token1);
+
+        // NOTE: The pool price was not moved along with the rate, so it is up to 2x away from the
+        //       peg in USD terms, which requires a looser max slippage to pass the pool price check.
+        _setMaxSlippage(0.4e18);
 
         _mint(tickLower, tickUpper);
     }

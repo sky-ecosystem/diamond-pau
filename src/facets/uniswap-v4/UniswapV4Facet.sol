@@ -5,8 +5,16 @@ import { Currency } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/type
 import { PoolId }   from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/types/PoolId.sol";
 import { PoolKey }  from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/types/PoolKey.sol";
 
+import {
+    IPoolManager
+} from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/interfaces/IPoolManager.sol";
+
 import { FullMath } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/FullMath.sol";
 import { TickMath } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/TickMath.sol";
+
+import {
+    StateLibrary
+} from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/StateLibrary.sol";
 
 import { IV4Router } from "../../../lib/uniswap-v4-periphery/src/interfaces/IV4Router.sol";
 import { Actions }   from "../../../lib/uniswap-v4-periphery/src/libraries/Actions.sol";
@@ -62,6 +70,8 @@ interface IPositionManagerLike {
     function nextTokenId() external view returns (uint256);
 
     function poolKeys(bytes25 poolId) external view returns (PoolKey memory);
+
+    function poolManager() external view returns (address);
 
     function ownerOf(uint256 tokenId) external view returns (address);
 
@@ -269,7 +279,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
         _syncRefUsdPrices(poolKey);
 
-        _checkTickLimits(poolId, poolKey, tickLower, tickUpper);
+        _checkUsdPrices(poolId, poolKey, tickLower, tickUpper);
 
         bytes memory callData = _getMintCalldata({
             poolKey    : poolKey,
@@ -329,7 +339,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         // Since funds are being added to the position, the ticks of the position need to be checked
         // against the current constraints, since it's possible the position was minted under
         // outdated tick limits, or was transferred to the proxy.
-        _checkTickLimits(poolId, poolKey, info.tickLower(), info.tickUpper());
+        _checkUsdPrices(poolId, poolKey, info.tickLower(), info.tickUpper());
 
         bytes memory callData = _getIncreaseLiquidityCallData({
             poolKey           : poolKey,
@@ -742,11 +752,47 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     /*** Internal View/Pure Functions                                                           ***/
     /**********************************************************************************************/
 
-    function _checkTickLimits(
+    /// @dev Validates the ticks of a position and the current price of the pool, both in USD terms.
+    function _checkUsdPrices(
         bytes32        poolId,
         PoolKey memory poolKey,
         int24          tickLower,
         int24          tickUpper
+    )
+        internal
+        view
+    {
+        // Prices are checked in USD terms, i.e. the USD value of token1 per 1 USD of token0
+        // (1e18 = both sides valued equally), so that the limits are independent of the decimals
+        // of the tokens and do not need to be updated as vault yield accrues.
+        // A raw price (token1 base units per token0 base unit) is converted by the ratio of the USD
+        // values of one base unit of each token, where one whole token (`unit`) is worth
+        // `usdPrice`:
+        //
+        //   usdPrice = rawPrice * (usdPrice1 / unit1) / (usdPrice0 / unit0)
+        //
+        // NOTE: Both tokens are required to be configured, and vault USD prices are required to be
+        //       within their allowed range, which bounds the effect of a manipulated
+        //       `convertToAssets` on these checks to the width of that range.
+        ( uint256 unit0, uint256 usdPrice0 ) =
+            _getUsdPrice(Currency.unwrap(poolKey.currency0), true);
+
+        ( uint256 unit1, uint256 usdPrice1 ) =
+            _getUsdPrice(Currency.unwrap(poolKey.currency1), true);
+
+        uint256 numerator   = usdPrice1 * unit0;
+        uint256 denominator = usdPrice0 * unit1;
+
+        _checkTickLimits(poolId, tickLower, tickUpper, numerator, denominator);
+        _checkPoolPrice(poolId, numerator, denominator);
+    }
+
+    function _checkTickLimits(
+        bytes32 poolId,
+        int24   tickLower,
+        int24   tickUpper,
+        uint256 numerator,
+        uint256 denominator
     )
         internal
         view
@@ -764,48 +810,57 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
             "UniswapV4Facet/tickSpacing-too-wide"
         );
 
-        // The price limits are expressed in USD terms, i.e. the USD value of token1 per 1 USD of
-        // token0 (1e18 = both sides valued equally), so that they are independent of the decimals
-        // of the tokens and do not need to be updated as vault yield accrues.
-        // The raw price at a tick (token1 base units per token0 base unit) is converted by the
-        // ratio of the USD values of one base unit of each token, where one whole token (`unit`)
-        // is worth `usdPrice`:
-        //
-        //   usdPrice = rawPrice * (usdPrice1 / unit1) / (usdPrice0 / unit0)
-        //
-        // NOTE: Both tokens are required to be configured, and vault USD prices are required to be
-        //       within their allowed range, which bounds the effect of a manipulated
-        //       `convertToAssets` on this check to the width of that range.
-        ( uint256 unit0, uint256 usdPrice0 ) =
-            _getUsdPrice(Currency.unwrap(poolKey.currency0), true);
-
-        ( uint256 unit1, uint256 usdPrice1 ) =
-            _getUsdPrice(Currency.unwrap(poolKey.currency1), true);
-
-        uint256 numerator   = usdPrice1 * unit0;
-        uint256 denominator = usdPrice0 * unit1;
-
         // The position's converted prices are rounded in the direction that is most restrictive.
         require(
-            FullMath.mulDiv(
-                FullMath.mulDiv(_getPriceX96AtTick(tickLower, false), numerator, denominator),
-                1e18,
-                1 << 96
+            _getUsdPriceAtSqrtPrice(
+                TickMath.getSqrtPriceAtTick(tickLower),
+                numerator,
+                denominator,
+                false
             ) >= tickLimits.tickLowerMinUsdPrice,
             "UniswapV4Facet/tickLower-usd-price-too-low"
         );
 
         require(
-            FullMath.mulDivRoundingUp(
-                FullMath.mulDivRoundingUp(
-                    _getPriceX96AtTick(tickUpper, true),
-                    numerator,
-                    denominator
-                ),
-                1e18,
-                1 << 96
+            _getUsdPriceAtSqrtPrice(
+                TickMath.getSqrtPriceAtTick(tickUpper),
+                numerator,
+                denominator,
+                true
             ) <= tickLimits.tickUpperMaxUsdPrice,
             "UniswapV4Facet/tickUpper-usd-price-too-high"
+        );
+    }
+
+    /// @dev Validates that the current price of the pool, in USD terms, does not deviate from the
+    ///      peg (1e18, i.e. both sides valued equally) by more than `maxSlippage`, the same
+    ///      tolerance that is applied to swaps. Liquidity that is added while the pool price is
+    ///      pushed away from the peg is deposited in the wrong proportions, and loses value to
+    ///      whoever swaps the pool back, so `amount0Max` and `amount1Max` alone do not protect
+    ///      against a manipulated pool price.
+    function _checkPoolPrice(bytes32 poolId, uint256 numerator, uint256 denominator)
+        internal
+        view
+    {
+        uint256 maxSlippage = _getFacetStorage().maxSlippages[poolId];
+
+        require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+
+        ( uint160 sqrtPriceX96, , , ) = StateLibrary.getSlot0(
+            IPoolManager(IPositionManagerLike(positionManager).poolManager()),
+            PoolId.wrap(poolId)
+        );
+
+        // The pool's converted price is rounded in the direction that is most restrictive.
+        require(
+            _getUsdPriceAtSqrtPrice(sqrtPriceX96, numerator, denominator, false) >= maxSlippage,
+            "UniswapV4Facet/pool-usd-price-too-low"
+        );
+
+        require(
+            _getUsdPriceAtSqrtPrice(sqrtPriceX96, numerator, denominator, true) <=
+            1e36 / maxSlippage,
+            "UniswapV4Facet/pool-usd-price-too-high"
         );
     }
 
@@ -1060,18 +1115,40 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
             ) / (10 ** IERC20Like(asset).decimals());
     }
 
-    /// @dev Returns the raw price at `tick` (token1 base units per token0 base unit) in Q96
-    ///      precision (at most 224 bits), rounded up if `roundUp`, and down otherwise.
-    function _getPriceX96AtTick(int24 tick, bool roundUp)
+    /// @dev Returns the USD price (1e18 precision) at `sqrtPriceX96`, i.e. the raw price (token1
+    ///      base units per token0 base unit, at most 224 bits in Q96 precision) scaled by
+    ///      `numerator / denominator`, with every step rounded up if `roundUp`, and down otherwise.
+    function _getUsdPriceAtSqrtPrice(
+        uint256 sqrtPriceX96,
+        uint256 numerator,
+        uint256 denominator,
+        bool    roundUp
+    )
         internal
         pure
-        returns (uint256 priceX96)
+        returns (uint256 usdPrice)
     {
-        uint256 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(tick);
+        if (roundUp) {
+            return FullMath.mulDivRoundingUp(
+                FullMath.mulDivRoundingUp(
+                    FullMath.mulDivRoundingUp(sqrtPriceX96, sqrtPriceX96, 1 << 96),
+                    numerator,
+                    denominator
+                ),
+                1e18,
+                1 << 96
+            );
+        }
 
-        return roundUp
-            ? FullMath.mulDivRoundingUp(sqrtPriceX96, sqrtPriceX96, 1 << 96)
-            : FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+        return FullMath.mulDiv(
+            FullMath.mulDiv(
+                FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96),
+                numerator,
+                denominator
+            ),
+            1e18,
+            1 << 96
+        );
     }
 
     /// @dev Returns the USD value of `amount` of `token` with 1e18 precision, under the assumption

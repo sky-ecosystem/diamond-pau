@@ -110,7 +110,8 @@ Uniswap V4 operations use several rate limit keys per pool:
 Uniswap V4 operations use different slippage models depending on the operation:
 
 - **`swap`:** Requires the per-pool `maxSlippage` to be configured (cannot be zero). Validates that the USD value of the caller-supplied `amountOutMin` is no less than the USD value of `amountIn` scaled by `maxSlippage` (see [Token Valuation](#token-valuation)). This relies on the 1:1 equal-value assumption between the pool's tokens (or their underlying assets).
-- **`mintPosition`, `increasePosition`, `decreasePosition`:** Do not check `maxSlippage`. They rely on caller-supplied `amount0Max` / `amount1Max` (mint and increase) or `amount0Min` / `amount1Min` (decrease) as boundaries enforced by the position manager, together with the per-pool tick limits (`tickLowerMinUsdPrice`, `tickUpperMaxUsdPrice`, `maxTickSpacing`) on `mintPosition` and `increasePosition`.
+- **`mintPosition`, `increasePosition`:** Require the per-pool `maxSlippage` to be configured (cannot be zero). The current price of the pool (`sqrtPriceX96`, read from the pool manager) is converted into USD terms the same way as the tick limits (see [Tick Limits](#tick-limits)), and is required to be within `[maxSlippage, 1e36 / maxSlippage]`, i.e. no further from the peg than swaps are allowed to execute at (e.g. `0.99e18` to `~1.0101e18` for a max slippage of `0.99e18`). The lower bound is checked against the price rounded down and the upper bound against the price rounded up. This bounds the value that can be lost by adding liquidity to a pool whose price was pushed away from the peg (e.g. a sandwich), which caller-supplied `amount0Max` / `amount1Max` and the per-pool tick limits (`tickLowerMinUsdPrice`, `tickUpperMaxUsdPrice`, `maxTickSpacing`) do not protect against on their own.
+- **`decreasePosition`:** Does not check `maxSlippage` or the pool price, so that withdrawals are never blocked by the state of the pool. It relies on caller-supplied `amount0Min` / `amount1Min` as boundaries enforced by the position manager. Valued at the peg, a position is worth the least when the pool price is at the peg, so removing liquidity while the pool price is pushed away does not lose value in USD terms; the min amounts protect the composition of what is received.
 
 ### Token Valuation
 
@@ -120,7 +121,7 @@ Every token of a pool must be configured via `setTokenConfig` before it can be u
 - **`VAULT`:** ERC4626 vault with a USD-pegged underlying asset (e.g. sUSDS, skyUSDT), where one whole share is valued at its exchange rate (`convertToAssets`), with the asset valued at par.
 - **`NONE`:** Not configured (default). Minting, increasing, decreasing and swapping revert.
 
-USD values are used for the aggregate deposit and withdraw rate limits, the swap `maxSlippage` check and the tick limits. They are derived from the USD price of one whole token (`unit`), with 1e18 precision.
+USD values are used for the aggregate deposit and withdraw rate limits, the swap `maxSlippage` check, the tick limits and the pool price check of `mintPosition` and `increasePosition`. They are derived from the USD price of one whole token (`unit`), with 1e18 precision.
 
 For `VAULT` tokens, the current USD price is recorded as a reference when the token is configured, and the USD price is then required to be within:
 
@@ -154,7 +155,7 @@ Passing all zeros clears the limits, which disables `mintPosition` and `increase
 - Onboarded pools should be limited to pairs of USD-pegged tokens and/or ERC4626 vaults over USD-pegged assets.
 - Every token of a pool must be configured via `setTokenConfig` for `mintPosition`, `increasePosition` and `swap`
 - Tick limits must be configured for `mintPosition` and `increasePosition`
-- `maxSlippage` must be configured per pool for `swap`
+- `maxSlippage` must be configured per pool for `swap`, `mintPosition` and `increasePosition`
 - Only hookless pools can be onboarded. Rate limit decreases are calculated from token balance differences before and after pool interactions, and empty `hookData` is passed. Pool hooks (if present) could manipulate token balances during the call to bypass the rate limit decrease.
 
 ### Seeding Requirement

@@ -187,6 +187,8 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Increases the liquidity of an existing position.
+     * @dev    Requires the current price of the pool, in USD terms, to be within the max slippage
+     *         of the pool from the peg (i.e. within `[maxSlippage, 1e36 / maxSlippage]`).
      * @param  poolId            Uniswap V4 pool identifier.
      * @param  tokenId           NFT token ID of the position.
      * @param  liquidityIncrease Amount of liquidity to add.
@@ -204,6 +206,8 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Mints a new liquidity position in a Uniswap V4 pool.
+     * @dev    Requires the current price of the pool, in USD terms, to be within the max slippage
+     *         of the pool from the peg (i.e. within `[maxSlippage, 1e36 / maxSlippage]`).
      * @param  poolId     Uniswap V4 pool identifier.
      * @param  tickLower  Lower tick of the position range.
      * @param  tickUpper  Upper tick of the position range.
@@ -223,6 +227,9 @@ interface IUniswapV4Facet is IFacet {
 
     /**
      * @notice Sets the max slippage for a Uniswap V4 pool.
+     * @dev    Applies to the USD value of the output of swaps, and to the deviation of the pool
+     *         price from the peg (in USD terms) when minting or increasing positions. Setting it
+     *         to zero disables swapping, minting and increasing for the pool.
      * @param  poolId      Uniswap V4 pool identifier.
      * @param  maxSlippage Max slippage in 1e18 precision (1e18 = no slippage).
      */

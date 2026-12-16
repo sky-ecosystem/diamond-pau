@@ -570,10 +570,12 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         return _getPrice(TickMath.getSqrtPriceAtTick(tick));
     }
 
-    function _getCurrentTick(bytes32 poolId) internal view returns (int24 tick) {
-        ( uint160 sqrtPriceX96, , , ) = IStateViewLike(_STATE_VIEW).getSlot0(PoolId.wrap(poolId));
+    function _getCurrentSqrtPriceX96(bytes32 poolId) internal view returns (uint160 sqrtPriceX96) {
+        ( sqrtPriceX96, , , ) = IStateViewLike(_STATE_VIEW).getSlot0(PoolId.wrap(poolId));
+    }
 
-        return TickMath.getTickAtSqrtPrice(sqrtPriceX96);
+    function _getCurrentTick(bytes32 poolId) internal view returns (int24 tick) {
+        return TickMath.getTickAtSqrtPrice(_getCurrentSqrtPriceX96(poolId));
     }
 
     function _logCurrentPriceAndTick(bytes32 poolId) internal view {
@@ -982,6 +984,10 @@ abstract contract UniswapV4_USDC_USDT_TestBase is UniswapV4_TestBase {
         _token1SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDT);
 
         _setPeggedTokenConfigs(Ethereum.USDC, Ethereum.USDT);
+
+        // NOTE: Required for minting and increasing (pool price check) and for swapping.
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
     }
 
     function _minUsdPrice(int24 tick) internal pure returns (uint256) {
@@ -2082,6 +2088,9 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
     /**********************************************************************************************/
 
     function test_swapUniswapV4_revertsWhenMaxSlippageNotSet() external {
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0);
+
         vm.expectRevert("UniswapV4Facet/max-slippage-not-set");
         vm.prank(allocator);
         mainnetController.uniswapV4_swap(_POOL_ID, address(0), 0, 0);
@@ -3080,7 +3089,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
         assertEq(decreaseResult.amount0Received + decreaseResult.amount1Received, 9_449_821.223797e6); // Lost 0 USD.
     }
 
-    function test_uniswapV4_attack_priceAboveToBelow_wideTicks() external {
+    function test_uniswapV4_attack_priceAboveToBelow_wideTicks_defendedByPoolPrice() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
         mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 200); // Allow wider tick spacing.
@@ -3091,7 +3100,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
 
         assertEq(_getCurrentTick(_POOL_ID), -7);
 
-        uint256 amountOut1 = _externalSwap(_POOL_ID, _user, Ethereum.USDC, 3_020_000e6);
+        _externalSwap(_POOL_ID, _user, Ethereum.USDC, 3_020_000e6);
 
         /******************************************************************************************/
         /*** Add Liquidity (Current price was expected to be above the range, but is below)     ***/
@@ -3099,7 +3108,12 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
 
         assertEq(_getCurrentTick(_POOL_ID), -501);
 
-        IncreasePositionResult memory increaseResult = _mintPosition({
+        // NOTE: Even though the ticks of the position are within the limits, the pool price was
+        //       pushed ~5% away from the peg, which is more than the max slippage of 2%. Before
+        //       the pool price check, this mint lost ~50,909 USD to the backrun of the attacker.
+        vm.expectRevert("UniswapV4Facet/pool-usd-price-too-low");
+        vm.prank(allocator);
+        mainnetController.uniswapV4_mintPosition({
             poolId     : _POOL_ID,
             tickLower  : -200,
             tickUpper  : -10,
@@ -3107,34 +3121,6 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
             amount0Max : type(uint128).max,
             amount1Max : type(uint128).max
         });
-
-        assertEq(increaseResult.amount0Spent, 9_549_562.082877e6); // Expected 0 as per baseline
-        assertEq(increaseResult.amount1Spent, 0); // Expected 9_449_821.223798e6 as per baseline
-        assertEq(increaseResult.amount1Spent + increaseResult.amount0Spent, 9_549_562.082877e6); // Expected 9_449_821.223798e6 as per baseline
-
-        /******************************************************************************************/
-        /*** Backrun                                                                            ***/
-        /******************************************************************************************/
-
-        assertEq(_getCurrentTick(_POOL_ID), -501);
-
-        uint256 amountOut2 = _externalSwap(_POOL_ID, _user, Ethereum.USDT, uint128(amountOut1));
-
-        assertEq(amountOut2, 3_067_685.526025e6);
-        assertEq(USDC.balanceOf(_user), 3_067_685.526025e6); // Gained 47_685 USDC.
-        assertEq(USDT.balanceOf(_user), 0);
-
-        /******************************************************************************************/
-        /*** Remove Liquidity                                                                   ***/
-        /******************************************************************************************/
-
-        assertEq(_getCurrentTick(_POOL_ID), -141);
-
-        DecreasePositionResult memory decreaseResult = _decreasePosition(increaseResult.tokenId, 1_000_000_000e6, 0, 0);
-
-        assertEq(decreaseResult.amount0Received, 6_528_153.154390e6);
-        assertEq(decreaseResult.amount1Received, 2_970_499.394905e6);
-        assertEq(decreaseResult.amount0Received + decreaseResult.amount1Received, 9_498_652.549295e6); // Lost 50,909 USD from mint
     }
 
     function test_uniswapV4_attack_priceAboveToBelow_defended_wideTicks() external {
@@ -3190,6 +3176,10 @@ abstract contract UniswapV4_USDT_USDS_TestBase is UniswapV4_TestBase {
         _token1SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDS);
 
         _setPeggedTokenConfigs(Ethereum.USDT, Ethereum.USDS);
+
+        // NOTE: Required for minting and increasing (pool price check) and for swapping.
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
     }
 
     function _minUsdPrice(int24 tick) internal pure returns (uint256) {
@@ -4319,6 +4309,9 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
     /**********************************************************************************************/
 
     function test_swapUniswapV4_revertsWhenMaxSlippageNotSet() external {
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0);
+
         vm.expectRevert("UniswapV4Facet/max-slippage-not-set");
         vm.prank(allocator);
         mainnetController.uniswapV4_swap(_POOL_ID, address(0), 0, 0);
