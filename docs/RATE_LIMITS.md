@@ -77,7 +77,7 @@ Note that setting the rate limit data creates a boundary where the remaining rat
 | Scenario                    | Behavior                                                                 |
 | --------------------------- | ------------------------------------------------------------------------ |
 | **Single-asset operations** | Rate limits tracked in native token decimals (e.g., 6 decimals for USDC) |
-| **Multi-asset operations**  | Values normalized to 18 decimals for consistent comparison               |
+| **Multi-asset operations**  | Values normalized to 18 decimals for consistent comparison. In `UniswapV4Facet`, aggregate keys use the USD value (1e18 precision), where ERC4626 shares are valued at their exchange rate |
 
 **Rationale:** This approach minimizes unnecessary decimal conversions and potential precision loss in single-asset scenarios while maintaining accuracy when cross-asset comparisons are needed.
 

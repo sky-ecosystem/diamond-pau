@@ -112,7 +112,7 @@ Facets without custom error messages (use only rate limit reverts): `DAIUSDSFace
 
 ## Slippage Checks
 
-All swap and liquidity operations require a nonzero max slippage. Each facet enforces this with its own prefix:
+Swap and add-liquidity/deposit operations require a nonzero max slippage. Removing liquidity also requires it in `CurveFacet` and `UniswapV3Facet`, but not in `UniswapV4Facet.decreasePosition`, which does not use one so that withdrawals are never blocked (`AaveFacet.withdraw` and `AaveV4Facet.withdraw` do not check slippage either). Each facet enforces this with its own prefix:
 
 ```solidity
 require(maxSlippage     != 0, "CurveFacet/max-slippage-not-set");

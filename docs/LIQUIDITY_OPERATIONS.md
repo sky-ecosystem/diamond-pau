@@ -90,26 +90,26 @@ See [UNIV3_UNIV4_COMPARISON.md](./UNIV3_UNIV4_COMPARISON.md) for a detailed comp
 
 ### Supported Operations
 
-- **Swaps:** Exchange between stablecoins via Uniswap V4 pools
+- **Swaps:** Exchange between USD-pegged tokens and/or ERC4626 vault shares over USD-pegged assets via Uniswap V4 pools (exact input)
 - **Mint Positions:** Create liquidity positions (if applicable)
-- **Increase Positions:** Deposit adfditional liquidity into an existing position
-- **Decrease Positions:** Withdraw some or al the liquidity of an existing position
+- **Increase Positions:** Deposit additional liquidity into an existing position
+- **Decrease Positions:** Withdraw some or all the liquidity of an existing position
 
 ### Rate Limiting
 
 Uniswap V4 operations use several rate limit keys per pool:
 
-- **Aggregate deposit rate limit:** Controls the value deposited into pools
-- **Asset deposit rate limits:** Controls the value deposited into pools for a specific token
-- **Asset Swap rate limits:** Controls the implicit swap value when deposits are imbalanced for a specific token
-- **Aggregate withdraw rate limit:** Controls the value withdrawn from pools
-- **Asset withdraw rate limits:** Controls the value withdrawn from pools for a specific token
+- **Aggregate deposit rate limit:** Controls the USD value (1e18 precision, see [Token Valuation](#token-valuation)) deposited into the pool, net of any tokens received during the same call (e.g. fees)
+- **Asset deposit rate limits:** Controls the amount of a specific token (in its native decimals) deposited into the pool
+- **Asset swap rate limits:** Controls the amount of a specific token (in its native decimals) that can be swapped in via `swap`. Decreased by the nominal `amountIn` before the swap, not by the amount actually taken
+- **Aggregate withdraw rate limit:** Controls the USD value (1e18 precision) withdrawn from the pool, including collected fees
+- **Asset withdraw rate limits:** Controls the amount of a specific token (in its native decimals) withdrawn from the pool, including collected fees
 
 ### Slippage Protection
 
 Uniswap V4 operations use different slippage models depending on the operation:
 
-- **`swap`:** Requires the per-pool `swapMaxSlippage` to be configured (cannot be zero), and does not use `maxSlippage`. Validates that the USD value of the caller-supplied `amountOutMin` is no less than the USD value of `amountIn` scaled by `swapMaxSlippage` (see [Token Valuation](#token-valuation)), or the swap reverts with `UniswapV4Facet/amountOutMin-too-low`. This relies on the 1:1 equal-value assumption between the pool's tokens (or their underlying assets); in a depeg, buying the depegged token can still lose up to the size of the depeg.
+- **`swap`:** Requires the per-pool `swapMaxSlippage` to be configured (cannot be zero), and does not use `maxSlippage`. Validates that the USD value of the caller-supplied `amountOutMin` is no less than the USD value of `amountIn` scaled by `swapMaxSlippage` (see [Token Valuation](#token-valuation)), or the swap reverts with `UniswapV4Facet/amountOutMin-too-low`. After execution, the amount received must be at least `amountOutMin`, or the swap reverts with `UniswapV4Facet/amountOutMin-not-met`. This relies on the 1:1 equal-value assumption between the pool's tokens (or their underlying assets); in a depeg, buying the depegged token can still lose up to the size of the depeg.
 - **`mintPosition`, `increasePosition`:** Require the per-pool `maxSlippage` to be configured (cannot be zero). The current price of the pool (`sqrtPriceX96`, read from the pool manager) is converted into USD terms the same way as the tick limits (see [Tick Limits](#tick-limits)), and is required to be within `[maxSlippage, 1e36 / maxSlippage]` (e.g. `0.99e18` to `~1.0101e18` for a max slippage of `0.99e18`). The lower bound is checked against the price rounded down and the upper bound against the price rounded up. This bounds the value that can be lost by adding liquidity to a pool whose price was pushed away from the peg (e.g. a sandwich), which caller-supplied `amount0Max` / `amount1Max` and the per-pool tick limits (`tickLowerMinUsdPrice`, `tickUpperMaxUsdPrice`, `maxTickSpacing`) do not protect against on their own.
 - **`decreasePosition`:** Does not check `maxSlippage` or the pool price, so that withdrawals are never blocked by the state of the pool. It relies on caller-supplied `amount0Min` / `amount1Min` as boundaries enforced by the position manager. Valued at the peg, a position is worth the least when the pool price is at the peg, so removing liquidity while the pool price is pushed away does not lose value in USD terms; the min amounts protect the composition of what is received.
 
@@ -153,7 +153,7 @@ Passing all zeros clears the limits, which disables `mintPosition` and `increase
 ### Requirements
 
 - Onboarded pools should be limited to pairs of USD-pegged tokens and/or ERC4626 vaults over USD-pegged assets.
-- Every token of a pool must be configured via `setTokenConfig` for `mintPosition`, `increasePosition` and `swap`
+- Every token of a pool must be configured via `setTokenConfig` for `mintPosition`, `increasePosition`, `decreasePosition` and `swap`
 - Tick limits must be configured for `mintPosition` and `increasePosition`
 - `maxSlippage` must be configured per pool for `mintPosition` and `increasePosition`, and `swapMaxSlippage` for `swap`
 - Only hookless pools can be onboarded. Rate limit decreases are calculated from token balance differences before and after pool interactions, and empty `hookData` is passed. Pool hooks (if present) could manipulate token balances during the call to bypass the rate limit decrease.

@@ -96,7 +96,7 @@ When deploying a new OTC buffer:
 
 ### Asset Restrictions
 
-Only pools with 1:1 assets should be onboarded:
+Only pools with 1:1 assets should be onboarded. For Uniswap V4, ERC4626 vaults over a USD-pegged asset (e.g. sUSDS/USDT) are also supported, valued at their exchange rate (see [Uniswap V4 Token Configuration](#uniswap-v4-token-configuration)):
 
 - USDC/USDT ✓
 - USDC/DAI ✓
@@ -106,11 +106,12 @@ Only pools with 1:1 assets should be onboarded:
 
 ### Onboarding Process
 
-1. Verify pool contains only whitelisted 1:1 stablecoins
-2. Verify pool does not have dangerous hooks
+1. Verify pool contains only whitelisted 1:1 stablecoins (or, for Uniswap V4, supported ERC4626 vaults over them)
+2. Verify pool does not have dangerous hooks (Uniswap V4 pools must be hookless)
 3. Configure rate limits for the specific pool
 4. Configure pool parameters (e.g. tick limits, TWAP seconds, etc.) for the specific pool
-5. Set appropriate slippage parameters
+5. Set appropriate slippage parameters (`maxSlippage` and `swapMaxSlippage`)
+6. For Uniswap V4, configure every token of the pool via `setTokenConfig`
 
 ---
 
