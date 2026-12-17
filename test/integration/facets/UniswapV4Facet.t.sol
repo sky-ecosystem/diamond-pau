@@ -390,14 +390,14 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
             0.98e18
         );
 
-        // `swapMaxSlippages` is the fourth mapping of the storage struct.
+        // `swapMaxSlippages` is the third mapping of the storage struct.
         vm.prank(admin);
         controller.setSwapMaxSlippage(_POOL_ID, 0.97e18);
         assertEq(
             uint256(
                 vm.load(
                     address(controller),
-                    keccak256(abi.encode(_POOL_ID, bytes32(uint256(location) + 3)))
+                    keccak256(abi.encode(_POOL_ID, bytes32(uint256(location) + 2)))
                 )
             ),
             0.97e18
