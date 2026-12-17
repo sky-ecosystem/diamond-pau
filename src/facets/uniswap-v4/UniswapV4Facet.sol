@@ -5,6 +5,17 @@ import { Currency } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/type
 import { PoolId }   from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/types/PoolId.sol";
 import { PoolKey }  from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/types/PoolKey.sol";
 
+import {
+    IPoolManager
+} from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/interfaces/IPoolManager.sol";
+
+import { FullMath } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/FullMath.sol";
+import { TickMath } from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/TickMath.sol";
+
+import {
+    StateLibrary
+} from "../../../lib/uniswap-v4-periphery/lib/v4-core/src/libraries/StateLibrary.sol";
+
 import { IV4Router } from "../../../lib/uniswap-v4-periphery/src/interfaces/IV4Router.sol";
 import { Actions }   from "../../../lib/uniswap-v4-periphery/src/libraries/Actions.sol";
 
@@ -33,6 +44,14 @@ interface IERC20Like {
 
 }
 
+interface IERC4626Like {
+
+    function asset() external view returns (address);
+
+    function convertToAssets(uint256 shares) external view returns (uint256 assets);
+
+}
+
 interface IPermit2Like {
 
     function approve(address token, address spender, uint160 amount, uint48 expiration) external;
@@ -48,9 +67,13 @@ interface IPositionManagerLike {
         view
         returns (PoolKey memory, PositionInfo);
 
+    function getPositionLiquidity(uint256 tokenId) external view returns (uint128 liquidity);
+
     function nextTokenId() external view returns (uint256);
 
     function poolKeys(bytes25 poolId) external view returns (PoolKey memory);
+
+    function poolManager() external view returns (address);
 
     function ownerOf(uint256 tokenId) external view returns (address);
 
@@ -68,15 +91,17 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     /*** Facet Storage Domain                                                                   ***/
     /**********************************************************************************************/
 
-    /// @custom:storage-location erc7201:sky.pau.storage.UniswapV4Facet.v1
+    /// @custom:storage-location erc7201:sky.pau.storage.UniswapV4Facet.v2
     struct FacetStorage {
-        mapping (bytes32 poolId => uint256    maxSlippage) maxSlippages;  // 1e18 precision
-        mapping (bytes32 poolId => TickLimits limits)      tickLimits;
+        mapping (bytes32 poolId => uint256     maxSlippage)     maxSlippages;      // 1e18 precision
+        mapping (bytes32 poolId => TickLimits  limits)          tickLimits;
+        mapping (bytes32 poolId => uint256     swapMaxSlippage) swapMaxSlippages;  // 1e18 precision
+        mapping (address token  => TokenConfig config)          tokenConfigs;
     }
 
-    // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v1")) - 1)) & ~bytes32(uint256(0xff))
+    // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v2")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 internal constant FACET_STORAGE_LOCATION =
-        0x2ce6552ef43d5442d5a2e9633c16b55e669383de0d79e2922fe0aaf476410200;
+        0xb1648ee3811ece48155ac3b52c4a65753ce7c5511a1f991349e908df7d7cc700;
 
     function _getFacetStorage() internal pure returns (FacetStorage storage $) {
         assembly {
@@ -93,9 +118,11 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     bytes32 internal constant _LIMIT_WITHDRAW = keccak256("LIMIT_UNISWAP_V4_WITHDRAW");
 
     /// @inheritdoc IFacet
-    string public constant override VERSION = "1.0.0";
+    string public constant override VERSION = "2.0.0";
 
     uint256 internal constant _V4_SWAP = 0x10;
+
+    uint256 internal constant _USD_PRICE_SAMPLE_SCALE = 1e18;
 
     /**********************************************************************************************/
     /*** Declarations                                                                           ***/
@@ -137,14 +164,33 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     {
         require(poolId != bytes32(0), "UniswapV4Facet/zero-pool-id");
 
+        require(maxSlippage <= 1e18, "UniswapV4Facet/invalid-max-slippage");
+
         emit UniswapV4MaxSlippageSet(poolId, _getFacetStorage().maxSlippages[poolId] = maxSlippage);
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function setSwapMaxSlippage(bytes32 poolId, uint256 swapMaxSlippage)
+        external
+        override
+        nonReentrant
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        require(poolId != bytes32(0), "UniswapV4Facet/zero-pool-id");
+
+        require(swapMaxSlippage <= 1e18, "UniswapV4Facet/invalid-swap-max-slippage");
+
+        emit UniswapV4SwapMaxSlippageSet(
+            poolId,
+            _getFacetStorage().swapMaxSlippages[poolId] = swapMaxSlippage
+        );
     }
 
     /// @inheritdoc IUniswapV4Facet
     function setTickLimits(
         bytes32 poolId,
-        int24   tickLowerMin,
-        int24   tickUpperMax,
+        uint256 tickLowerMinUsdPrice,
+        uint256 tickUpperMaxUsdPrice,
         uint24  maxTickSpacing
     )
         external
@@ -155,18 +201,72 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         require(poolId != bytes32(0), "UniswapV4Facet/zero-pool-id");
 
         require(
-            ((tickLowerMin == 0) && (tickUpperMax == 0) && (maxTickSpacing == 0)) ||
-            ((maxTickSpacing > 0) && (tickLowerMin < tickUpperMax)),
+            (
+                (tickLowerMinUsdPrice == 0) &&
+                (tickUpperMaxUsdPrice == 0) &&
+                (maxTickSpacing       == 0)
+            ) ||
+            ((maxTickSpacing > 0) && (tickLowerMinUsdPrice < tickUpperMaxUsdPrice)),
             "UniswapV4Facet/invalid-ticks"
         );
 
         _getFacetStorage().tickLimits[poolId] = TickLimits({
-            tickLowerMin   : tickLowerMin,
-            tickUpperMax   : tickUpperMax,
-            maxTickSpacing : maxTickSpacing
+            tickLowerMinUsdPrice : tickLowerMinUsdPrice,
+            tickUpperMaxUsdPrice : tickUpperMaxUsdPrice,
+            maxTickSpacing       : maxTickSpacing
         });
 
-        emit UniswapV4TickLimitsSet(poolId, tickLowerMin, tickUpperMax, maxTickSpacing);
+        emit UniswapV4TickLimitsSet(
+            poolId,
+            tickLowerMinUsdPrice,
+            tickUpperMaxUsdPrice,
+            maxTickSpacing
+        );
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear)
+        external
+        override
+        nonReentrant
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        require(token != address(0), "UniswapV4Facet/zero-token");
+
+        address asset;
+        uint256 refUsdPrice;
+
+        if (kind == TokenKind.VAULT) {
+            require(
+                maxGrowthPerYear > 0 && maxGrowthPerYear <= 1e18,
+                "UniswapV4Facet/invalid-max-growth"
+            );
+
+            asset = IERC4626Like(token).asset();
+
+            require(!_isVault(asset), "UniswapV4Facet/nested-vault");
+
+            refUsdPrice = _getVaultUsdPrice(token, asset);
+
+            require(
+                refUsdPrice != 0 && refUsdPrice <= type(uint128).max,
+                "UniswapV4Facet/invalid-usd-price"
+            );
+        } else {
+            require(maxGrowthPerYear == 0, "UniswapV4Facet/invalid-max-growth");
+
+            require(kind == TokenKind.NONE || !_isVault(token), "UniswapV4Facet/token-is-vault");
+        }
+
+        _getFacetStorage().tokenConfigs[token] = TokenConfig({
+            kind             : kind,
+            asset            : asset,
+            refTimestamp     : kind == TokenKind.VAULT ? uint48(block.timestamp) : 0,
+            refUsdPrice      : uint128(refUsdPrice),
+            maxGrowthPerYear : uint128(maxGrowthPerYear)
+        });
+
+        emit UniswapV4TokenConfigSet(token, kind, asset, refUsdPrice, maxGrowthPerYear);
     }
 
     /**********************************************************************************************/
@@ -187,11 +287,13 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         nonReentrant
         onlyRole(ALLOCATOR_ROLE)
     {
-        _checkTickLimits(poolId, tickLower, tickUpper);
-
         PoolKey memory poolKey = _getPoolKeyFromPoolId(poolId);
 
         _requirePoolIdMatch(poolId, poolKey);
+
+        _syncRefUsdPrices(poolKey);
+
+        _checkUsdPrices(poolId, poolKey, tickLower, tickUpper);
 
         bytes memory callData = _getMintCalldata({
             poolKey    : poolKey,
@@ -246,10 +348,14 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
         _requirePoolIdMatch(poolId, poolKey);
 
+        _syncRefUsdPrices(poolKey);
+
         // Since funds are being added to the position, the ticks of the position need to be checked
         // against the current constraints, since it's possible the position was minted under
         // outdated tick limits, or was transferred to the proxy.
-        _checkTickLimits(poolId, info.tickLower(), info.tickUpper());
+        _checkUsdPrices(poolId, poolKey, info.tickLower(), info.tickUpper());
+
+        _collectFees(poolKey, tokenId);
 
         bytes memory callData = _getIncreaseLiquidityCallData({
             poolKey           : poolKey,
@@ -316,9 +422,9 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         nonReentrant
         onlyRole(ALLOCATOR_ROLE)
     {
-        uint256 maxSlippage = _getFacetStorage().maxSlippages[poolId];
+        uint256 swapMaxSlippage = _getFacetStorage().swapMaxSlippages[poolId];
 
-        require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+        require(swapMaxSlippage != 0, "UniswapV4Facet/swap-max-slippage-not-set");
 
         PoolKey memory poolKey = _getPoolKeyFromPoolId(poolId);
 
@@ -337,9 +443,16 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
             ? Currency.unwrap(poolKey.currency1)
             : Currency.unwrap(poolKey.currency0);
 
+        _syncRefUsdPrices(poolKey);
+
+        // NOTE: Both sides are compared in USD terms, so that ERC4626 share tokens are valued at
+        //       their underlying asset value (e.g. 1 sUSDS = 1.05 USDS = 1.05 USD). Both tokens
+        //       are required to be configured, and vault exchange rates are required to be within
+        //       their allowed USD price range, which bounds the effect of a manipulated
+        //       `convertToAssets` on this check.
         require(
-            _getNormalizedBalance(tokenOut, amountOutMin) * 1e18 >=
-            _getNormalizedBalance(tokenIn, amountIn) * maxSlippage,
+            _getTokenUsdValue(tokenOut, amountOutMin, true) * 1e18 >=
+            _getTokenUsdValue(tokenIn, amountIn, true) * swapMaxSlippage,
             "UniswapV4Facet/amountOutMin-too-low"
         );
 
@@ -394,6 +507,11 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     }
 
     /// @inheritdoc IUniswapV4Facet
+    function getSwapMaxSlippage(bytes32 poolId) external view override returns (uint256) {
+        return _getFacetStorage().swapMaxSlippages[poolId];
+    }
+
+    /// @inheritdoc IUniswapV4Facet
     function getSwapRateLimitKey(bytes32 poolId, address token)
         public
         pure
@@ -408,11 +526,53 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         external
         view
         override
-        returns (int24 tickLowerMin, int24 tickUpperMax, uint24 maxTickSpacing)
+        returns (uint256 tickLowerMinUsdPrice, uint256 tickUpperMaxUsdPrice, uint24 maxTickSpacing)
     {
         TickLimits storage tickLimits = _getFacetStorage().tickLimits[poolId];
 
-        return (tickLimits.tickLowerMin, tickLimits.tickUpperMax, tickLimits.maxTickSpacing);
+        return (
+            tickLimits.tickLowerMinUsdPrice,
+            tickLimits.tickUpperMaxUsdPrice,
+            tickLimits.maxTickSpacing
+        );
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function getTokenConfig(address token)
+        external
+        view
+        override
+        returns (
+            TokenKind kind,
+            address   asset,
+            uint256   refUsdPrice,
+            uint256   refTimestamp,
+            uint256   maxGrowthPerYear
+        )
+    {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        return (
+            config.kind,
+            config.asset,
+            config.refUsdPrice,
+            config.refTimestamp,
+            config.maxGrowthPerYear
+        );
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function getUsdPriceLimits(address token)
+        external
+        view
+        override
+        returns (uint256 minUsdPrice, uint256 maxUsdPrice)
+    {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        if (config.kind != TokenKind.VAULT) return (0, 0);
+
+        return (config.refUsdPrice, _getMaxUsdPrice(config));
     }
 
     /// @inheritdoc IUniswapV4Facet
@@ -455,6 +615,22 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         );
     }
 
+    function _collectFees(PoolKey memory poolKey, uint256 tokenId) internal {
+        if (IPositionManagerLike(positionManager).getPositionLiquidity(tokenId) == 0) return;
+
+        // NOTE: Collected fees do not decrease the withdraw rate limits.
+        IALMProxy(_getSharedControllerStorage().proxy).doCall(
+            positionManager,
+            _getDecreaseLiquidityCallData({
+                poolKey           : poolKey,
+                tokenId           : tokenId,
+                liquidityDecrease : 0,
+                amount0Min        : 0,
+                amount1Min        : 0
+            })
+        );
+    }
+
     function _increaseLiquidity(
         bytes32        poolId,
         address        token0,
@@ -483,16 +659,18 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         // Account for the theoretical possibility of receiving tokens when adding liquidity by
         // using a clamped subtraction.
         // NOTE: The aggregate amount is used for aggregate deposit rate limit decrease, which makes
-        //       the assumption that the tokens are pegged and valued equally.
-        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS).
+        //       the assumption that the tokens (or their underlying assets, for ERC4626 tokens) are
+        //       pegged and valued equally.
+        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS = 1 USD).
         uint256 aggregateAmount = _clampedSub(
-            _getNormalizedBalance(token0, startingBalance0) +
-            _getNormalizedBalance(token1, startingBalance1),
-            _getNormalizedBalance(token0, endingBalance0) +
-            _getNormalizedBalance(token1, endingBalance1)
+            _getTokenUsdValue(token0, startingBalance0, true) +
+            _getTokenUsdValue(token1, startingBalance1, true),
+            _getTokenUsdValue(token0, endingBalance0,   true) +
+            _getTokenUsdValue(token1, endingBalance1,   true)
         );
 
-        // NOTE: Rate limit decrease is net of any token0 or token1 received due to fees.
+        // NOTE: Fees of an existing position are collected before the starting balances are read
+        //       (see `increasePosition`), so the rate limit decrease is not net of those fees.
         _decreaseRateLimit(getAggregateDepositRateLimitKey(poolId), aggregateAmount);
 
         amount0 = uint128(_clampedSub(startingBalance0, endingBalance0));
@@ -527,11 +705,15 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         amount1 = uint128(_getProxyBalance(token1) - startingBalance1);
 
         // NOTE: The aggregate amount is used for aggregate withdrawal rate limit decrease, which
-        //       makes the assumption that the tokens are pegged and valued equally.
-        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS).
+        //       makes the assumption that the tokens (or their underlying assets, for ERC4626
+        //       tokens) are pegged and valued equally.
+        //       (i.e. 1.000000 USDT = 1.000000000000000000 USDS = 1 USD).
+        // NOTE: Vault USD prices are clamped to the allowed USD price range here, so that
+        //       withdrawals are not blocked by a vault exchange rate that is outside of its range
+        //       or can not be queried.
         uint256 aggregateAmount =
-            _getNormalizedBalance(token0, amount0) +
-            _getNormalizedBalance(token1, amount1);
+            _getTokenUsdValue(token0, amount0, false) +
+            _getTokenUsdValue(token1, amount1, false);
 
         // NOTE: Rate limit decrease includes any token0 or token1 received due to fees.
         _decreaseRateLimit(getAggregateWithdrawRateLimitKey(poolId),     aggregateAmount);
@@ -562,24 +744,140 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         return uint128(_getProxyBalance(tokenOut) - startingBalance);
     }
 
+    function _syncRefUsdPrices(PoolKey memory poolKey) internal {
+        _syncRefUsdPrice(Currency.unwrap(poolKey.currency0));
+        _syncRefUsdPrice(Currency.unwrap(poolKey.currency1));
+    }
+
+    function _syncRefUsdPrice(address token) internal {
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        if (config.kind != TokenKind.VAULT) return;
+
+        uint256 usdPrice    = _getVaultUsdPrice(token, config.asset);
+        uint256 refUsdPrice = config.refUsdPrice;
+
+        require(
+            usdPrice >= refUsdPrice && usdPrice <= _getMaxUsdPrice(config),
+            "UniswapV4Facet/usd-price-out-of-bounds"
+        );
+
+        if (usdPrice == refUsdPrice) return;
+
+        require(usdPrice <= type(uint128).max, "UniswapV4Facet/invalid-usd-price");
+
+        config.refUsdPrice  = uint128(usdPrice);
+        config.refTimestamp = uint48(block.timestamp);
+
+        emit UniswapV4RefUsdPriceUpdated(token, usdPrice);
+    }
+
     /**********************************************************************************************/
     /*** Internal View/Pure Functions                                                           ***/
     /**********************************************************************************************/
 
-    function _checkTickLimits(bytes32 poolId, int24 tickLower, int24 tickUpper)
+    function _checkUsdPrices(
+        bytes32        poolId,
+        PoolKey memory poolKey,
+        int24          tickLower,
+        int24          tickUpper
+    )
+        internal
+        view
+    {
+        // Prices are checked in USD terms, i.e. the USD value of token1 per 1 USD of token0
+        // (1e18 = both sides valued equally), so that the limits are independent of the decimals
+        // of the tokens and do not need to be updated as vault yield accrues.
+        // A raw price (token1 base units per token0 base unit) is converted by the ratio of the USD
+        // values of one base unit of each token, where one whole token (`unit`) is worth
+        // `usdPrice`:
+        //
+        //   usdPrice = rawPrice * (usdPrice1 / unit1) / (usdPrice0 / unit0)
+        //
+        // Both tokens are required to be configured, and vault USD prices are required to be
+        // within their allowed range, which bounds the effect of a manipulated `convertToAssets`
+        // on these checks to the width of that range.
+        ( uint256 unit0, uint256 usdPrice0 ) =
+            _getTokenUsdPrice(Currency.unwrap(poolKey.currency0), true);
+
+        ( uint256 unit1, uint256 usdPrice1 ) =
+            _getTokenUsdPrice(Currency.unwrap(poolKey.currency1), true);
+
+        uint256 numerator   = usdPrice1 * unit0;
+        uint256 denominator = usdPrice0 * unit1;
+
+        _checkTickLimits(poolId, tickLower, tickUpper, numerator, denominator);
+        _checkPoolPrice(poolId, numerator, denominator);
+    }
+
+    function _checkTickLimits(
+        bytes32 poolId,
+        int24   tickLower,
+        int24   tickUpper,
+        uint256 numerator,
+        uint256 denominator
+    )
         internal
         view
     {
         TickLimits storage tickLimits = _getFacetStorage().tickLimits[poolId];
 
-        require(tickLimits.maxTickSpacing != 0,       "UniswapV4Facet/tickLimits-not-set");
-        require(tickLower < tickUpper,                "UniswapV4Facet/ticks-misordered");
-        require(tickLower >= tickLimits.tickLowerMin, "UniswapV4Facet/tickLower-too-low");
-        require(tickUpper <= tickLimits.tickUpperMax, "UniswapV4Facet/tickUpper-too-high");
+        require(tickLimits.maxTickSpacing != 0, "UniswapV4Facet/tickLimits-not-set");
+        require(tickLower < tickUpper,          "UniswapV4Facet/ticks-misordered");
 
         require(
             uint256(int256(tickUpper) - int256(tickLower)) <= tickLimits.maxTickSpacing,
             "UniswapV4Facet/tickSpacing-too-wide"
+        );
+
+        // The position's converted prices are rounded in the direction that is most restrictive.
+        require(
+            _getUsdPriceAtSqrtPrice(
+                TickMath.getSqrtPriceAtTick(tickLower),
+                numerator,
+                denominator,
+                false
+            ) >= tickLimits.tickLowerMinUsdPrice,
+            "UniswapV4Facet/tickLower-usd-price-too-low"
+        );
+
+        require(
+            _getUsdPriceAtSqrtPrice(
+                TickMath.getSqrtPriceAtTick(tickUpper),
+                numerator,
+                denominator,
+                true
+            ) <= tickLimits.tickUpperMaxUsdPrice,
+            "UniswapV4Facet/tickUpper-usd-price-too-high"
+        );
+    }
+
+    /// @dev Validates that the current price of the pool, in USD terms, does not deviate from the
+    ///      peg (1e18, i.e. both sides valued equally) by more than `maxSlippage`. Swaps are bound
+    ///      separately, by `swapMaxSlippage`.
+    function _checkPoolPrice(bytes32 poolId, uint256 numerator, uint256 denominator)
+        internal
+        view
+    {
+        uint256 maxSlippage = _getFacetStorage().maxSlippages[poolId];
+
+        require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+
+        ( uint160 sqrtPriceX96, , , ) = StateLibrary.getSlot0(
+            IPoolManager(IPositionManagerLike(positionManager).poolManager()),
+            PoolId.wrap(poolId)
+        );
+
+        // The pool's converted price is rounded in the direction that is most restrictive.
+        require(
+            _getUsdPriceAtSqrtPrice(sqrtPriceX96, numerator, denominator, false) >= maxSlippage,
+            "UniswapV4Facet/pool-usd-price-too-low"
+        );
+
+        require(
+            _getUsdPriceAtSqrtPrice(sqrtPriceX96, numerator, denominator, true) <=
+            1e36 / maxSlippage,
+            "UniswapV4Facet/pool-usd-price-too-high"
         );
     }
 
@@ -750,12 +1048,132 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         );
     }
 
-    function _getNormalizedBalance(address token, uint256 balance)
+    function _getTokenUsdPrice(address token, bool strict)
         internal
         view
-        returns (uint256 normalizedBalance)
+        returns (uint256 unit, uint256 usdPrice)
     {
-        return balance * 1e18 / (10 ** IERC20Like(token).decimals());
+        TokenConfig storage config = _getFacetStorage().tokenConfigs[token];
+
+        unit = 10 ** IERC20Like(token).decimals();
+
+        if (config.kind != TokenKind.VAULT) {
+            require(config.kind == TokenKind.PEGGED, "UniswapV4Facet/token-not-configured");
+
+            return (unit, 1e18);
+        }
+
+        address asset = config.asset;
+
+        uint256 minUsdPrice = config.refUsdPrice;
+        uint256 maxUsdPrice = _getMaxUsdPrice(config);
+
+        if (strict) {
+            usdPrice = _getVaultUsdPrice(token, asset);
+
+            require(
+                usdPrice >= minUsdPrice && usdPrice <= maxUsdPrice,
+                "UniswapV4Facet/usd-price-out-of-bounds"
+            );
+
+            return (unit, usdPrice);
+        }
+
+        ( bool success, uint256 scaledAssets ) =
+            _tryConvertToAssets(token, unit * _USD_PRICE_SAMPLE_SCALE);
+
+        usdPrice = success ? scaledAssets / (10 ** IERC20Like(asset).decimals()) : minUsdPrice;
+
+        if (usdPrice < minUsdPrice) return (unit, minUsdPrice);
+        if (usdPrice > maxUsdPrice) return (unit, maxUsdPrice);
+    }
+
+    function _getMaxUsdPrice(TokenConfig storage config)
+        internal
+        view
+        returns (uint256 maxUsdPrice)
+    {
+        uint256 refUsdPrice = config.refUsdPrice;
+
+        return refUsdPrice + (
+            refUsdPrice * config.maxGrowthPerYear * (block.timestamp - config.refTimestamp) /
+            (1e18 * 365 days)
+        );
+    }
+
+    function _getVaultUsdPrice(address vault, address asset)
+        internal
+        view
+        returns (uint256 usdPrice)
+    {
+        // usdPrice = (scaledAssets / assetUnit) * 1e18 / _USD_PRICE_SAMPLE_SCALE
+        return
+            IERC4626Like(vault).convertToAssets(
+                10 ** IERC20Like(vault).decimals() * _USD_PRICE_SAMPLE_SCALE
+            ) / (10 ** IERC20Like(asset).decimals());
+    }
+
+    function _getUsdPriceAtSqrtPrice(
+        uint256 sqrtPriceX96,
+        uint256 numerator,
+        uint256 denominator,
+        bool    roundUp
+    )
+        internal
+        pure
+        returns (uint256 usdPrice)
+    {
+        if (roundUp) {
+            return FullMath.mulDivRoundingUp(
+                FullMath.mulDivRoundingUp(
+                    FullMath.mulDivRoundingUp(sqrtPriceX96, sqrtPriceX96, 1 << 96),
+                    numerator,
+                    denominator
+                ),
+                1e18,
+                1 << 96
+            );
+        }
+
+        return FullMath.mulDiv(
+            FullMath.mulDiv(
+                FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96),
+                numerator,
+                denominator
+            ),
+            1e18,
+            1 << 96
+        );
+    }
+
+    function _getTokenUsdValue(address token, uint256 amount, bool strict)
+        internal
+        view
+        returns (uint256 usdValue)
+    {
+        ( uint256 unit, uint256 usdPrice ) = _getTokenUsdPrice(token, strict);
+
+        return FullMath.mulDiv(amount, usdPrice, unit);
+    }
+
+    function _isVault(address token) internal view returns (bool isVault) {
+        ( isVault, ) = _tryConvertToAssets(token, 1);
+    }
+
+    function _tryConvertToAssets(address vault, uint256 shares)
+        internal
+        view
+        returns (bool success, uint256 assets)
+    {
+        bytes memory data;
+
+        ( success, data ) = vault.staticcall(
+            abi.encodeCall(IERC4626Like.convertToAssets, (shares))
+        );
+
+        if (!success || data.length < 32) return (false, 0);
+
+        return (true, abi.decode(data, (uint256)));
     }
 
     function _getPoolKeyAndPositionInfo(uint256 tokenId)

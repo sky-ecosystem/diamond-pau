@@ -82,10 +82,14 @@ All max slippage values are scaled to 1e18, meaning:
 
 ### UniswapV4 Integration
 
-Particularly for the UniswapV4 integration, since the pools being interacted with are assumed to pair 1:1 stablecoins (i.e., USDT and USDC), the max slippage defines how close to a 1.0 price the swap is allowed to be. For example:
+Particularly for the UniswapV4 integration, the pools being interacted with are assumed to pair USD-pegged tokens (e.g. USDT and USDC) and/or ERC4626 vaults over USD-pegged assets (e.g. sUSDS). Both sides are compared in USD value terms, where pegged tokens are valued at 1 USD and vault shares at their exchange rate (see [Token Valuation](./docs/LIQUIDITY_OPERATIONS.md#token-valuation)), and two separate max slippage values are configured per pool.
 
-- A max slippage of `0.999e18` means the swap out value must be at least $0.999 for each $1.00 of input value.
-- A max slippage of `0.995e18` means the swap out value must be at least $0.995 for each $1.00 of input value.
+- The swap max slippage (`swapMaxSlippage`) defines how close the USD value of the swap output must be to the USD value of the swap input. For example:
+  - A swap max slippage of `0.999e18` means the swap out value must be at least $0.999 for each $1.00 of input value.
+  - A swap max slippage of `0.995e18` means the swap out value must be at least $0.995 for each $1.00 of input value.
+- The max slippage (`maxSlippage`) bounds how far the pool price may be from equal USD value on both sides when minting or increasing a position, e.g. between `0.995` and `~1.005` USD of token1 per 1 USD of token0 for a max slippage of `0.995e18`. It is not used by swaps.
+
+Each value disables its own actions while it is zero: `swapMaxSlippage = 0` disables swapping, `maxSlippage = 0` disables minting and increasing.
 
 ## Security
 

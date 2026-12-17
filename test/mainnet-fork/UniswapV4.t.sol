@@ -144,13 +144,27 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
     /*** Helper Functions                                                                       ***/
     /**********************************************************************************************/
 
+    function _setPeggedTokenConfigs(address token0, address token1) internal {
+        vm.startPrank(SPARK_PROXY);
+
+        mainnetController.uniswapV4_setTokenConfig(token0, uint8(IUniswapV4Facet.TokenKind.PEGGED), 0);
+        mainnetController.uniswapV4_setTokenConfig(token1, uint8(IUniswapV4Facet.TokenKind.PEGGED), 0);
+
+        vm.stopPrank();
+    }
+
     function _setupLiquidity(bytes32 poolId, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         returns (IncreasePositionResult memory minted)
     {
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(poolId, tickLower, tickUpper, uint24(uint256(int256(tickUpper) - int256(tickLower))));
+        mainnetController.uniswapV4_setTickLimits(
+            poolId,
+            _getUsdPriceAtTick(poolId, tickLower, false),
+            _getUsdPriceAtTick(poolId, tickUpper, true),
+            uint24(uint256(int256(tickUpper) - int256(tickLower)))
+        );
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, 200_000_000e18, 0);
         rateLimits.setRateLimitData(_token0DepositLimitKey,    200_000_000e18, 0);
@@ -273,6 +287,23 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         internal
         returns (IncreasePositionResult memory result)
     {
+        return _increasePosition(tokenId, liquidityIncrease, amount0Max, amount1Max, 0, 0);
+    }
+
+    /// @dev `fees0` and `fees1` are the fees accrued by the position, which are expected to be
+    ///      collected to the proxy before the increase (without decreasing any rate limit), so
+    ///      that the amounts spent are the full amounts added to the position.
+    function _increasePosition(
+        uint256 tokenId,
+        uint128 liquidityIncrease,
+        uint128 amount0Max,
+        uint128 amount1Max,
+        uint256 fees0,
+        uint256 fees1
+    )
+        internal
+        returns (IncreasePositionResult memory result)
+    {
         (
             PoolKey memory poolKey,
             PositionInfo positionInfo
@@ -293,9 +324,12 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         uint256 token0BeforeCall = _getBalanceOf(poolKey.currency0, address(almProxy));
         uint256 token1BeforeCall = _getBalanceOf(poolKey.currency1, address(almProxy));
 
-        uint256 aggregateRateLimitBeforeCall = rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey);
-        uint256 token0RateLimitBeforeCall    = rateLimits.getCurrentRateLimit(_token0DepositLimitKey);
-        uint256 token1RateLimitBeforeCall    = rateLimits.getCurrentRateLimit(_token1DepositLimitKey);
+        // NOTE: Aggregate, token0 and token1 deposit rate limits (in an array to avoid stack too deep).
+        uint256[3] memory rateLimitsBeforeCall = [
+            rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
+            rateLimits.getCurrentRateLimit(_token0DepositLimitKey),
+            rateLimits.getCurrentRateLimit(_token1DepositLimitKey)
+        ];
 
         uint256 positionLiquidityBeforeCall = IPositionManagerLike(_UNISWAP_V4_POSITION_MANAGER).getPositionLiquidity(tokenId);
 
@@ -303,8 +337,8 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         mainnetController.uniswapV4_increasePosition(keccak256(abi.encode(poolKey)), tokenId, liquidityIncrease, amount0Max, amount1Max);
 
         result.tokenId           = tokenId;
-        result.amount0Spent      = token0BeforeCall - _getBalanceOf(poolKey.currency0, address(almProxy));
-        result.amount1Spent      = token1BeforeCall - _getBalanceOf(poolKey.currency1, address(almProxy));
+        result.amount0Spent      = token0BeforeCall + fees0 - _getBalanceOf(poolKey.currency0, address(almProxy));
+        result.amount1Spent      = token1BeforeCall + fees1 - _getBalanceOf(poolKey.currency1, address(almProxy));
         result.liquidityIncrease = liquidityIncrease;
         result.tickLower         = positionInfo.tickLower();
         result.tickUpper         = positionInfo.tickUpper();
@@ -313,18 +347,18 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         assertLe(result.amount1Spent, amount1Max);
 
         assertEq(
-            aggregateRateLimitBeforeCall - rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
+            rateLimitsBeforeCall[0] - rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
             _toNormalizedAmount(poolKey.currency0, result.amount0Spent) +
             _toNormalizedAmount(poolKey.currency1, result.amount1Spent)
         );
 
         assertEq(
-            token0RateLimitBeforeCall - rateLimits.getCurrentRateLimit(_token0DepositLimitKey),
+            rateLimitsBeforeCall[1] - rateLimits.getCurrentRateLimit(_token0DepositLimitKey),
             result.amount0Spent
         );
 
         assertEq(
-            token1RateLimitBeforeCall - rateLimits.getCurrentRateLimit(_token1DepositLimitKey),
+            rateLimitsBeforeCall[2] - rateLimits.getCurrentRateLimit(_token1DepositLimitKey),
             result.amount1Spent
         );
 
@@ -556,10 +590,12 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         return _getPrice(TickMath.getSqrtPriceAtTick(tick));
     }
 
-    function _getCurrentTick(bytes32 poolId) internal view returns (int24 tick) {
-        ( uint160 sqrtPriceX96, , , ) = IStateViewLike(_STATE_VIEW).getSlot0(PoolId.wrap(poolId));
+    function _getCurrentSqrtPriceX96(bytes32 poolId) internal view returns (uint160 sqrtPriceX96) {
+        ( sqrtPriceX96, , , ) = IStateViewLike(_STATE_VIEW).getSlot0(PoolId.wrap(poolId));
+    }
 
-        return TickMath.getTickAtSqrtPrice(sqrtPriceX96);
+    function _getCurrentTick(bytes32 poolId) internal view returns (int24 tick) {
+        return TickMath.getTickAtSqrtPrice(_getCurrentSqrtPriceX96(poolId));
     }
 
     function _logCurrentPriceAndTick(bytes32 poolId) internal view {
@@ -698,7 +734,49 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         return amount * 1e18 / (10 ** IERC20Like(Currency.unwrap(currency)).decimals());
     }
 
-    function _getBlock() internal pure override returns (uint256) {
+    /// @dev USD price (1e18 precision) at a raw `tick` of a pool of USD-pegged tokens with the
+    ///      given decimals, computed and rounded the same way as in the facet (down for the lower
+    ///      tick, up for the upper tick). This allows expressing tick limits by the raw ticks they
+    ///      correspond to, so that a position at exactly that tick is on the boundary.
+    function _getUsdPriceAtTick(int24 tick, uint8 decimals0, uint8 decimals1, bool roundUp)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(tick);
+        uint256 priceX96     = FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, 1 << 96);
+
+        if (!roundUp) {
+            return FullMath.mulDiv(
+                FullMath.mulDiv(priceX96, 10 ** decimals0, 10 ** decimals1),
+                1e18,
+                1 << 96
+            );
+        }
+
+        return FullMath.mulDivRoundingUp(
+            FullMath.mulDivRoundingUp(priceX96, 10 ** decimals0, 10 ** decimals1),
+            1e18,
+            1 << 96
+        );
+    }
+
+    function _getUsdPriceAtTick(bytes32 poolId, int24 tick, bool roundUp)
+        internal
+        view
+        returns (uint256)
+    {
+        PoolKey memory poolKey = IPositionManagerLike(_UNISWAP_V4_POSITION_MANAGER).poolKeys(bytes25(poolId));
+
+        return _getUsdPriceAtTick(
+            tick,
+            IERC20Like(Currency.unwrap(poolKey.currency0)).decimals(),
+            IERC20Like(Currency.unwrap(poolKey.currency1)).decimals(),
+            roundUp
+        );
+    }
+
+    function _getBlock() internal pure virtual override returns (uint256) {
         return 23470490;  // September 29, 2025
     }
 
@@ -924,6 +1002,24 @@ abstract contract UniswapV4_USDC_USDT_TestBase is UniswapV4_TestBase {
         _token1WithdrawLimitKey    = mainnetController.uniswapV4_getAssetWithdrawRateLimitKey(_POOL_ID, Ethereum.USDT);
         _token0SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDC);
         _token1SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDT);
+
+        _setPeggedTokenConfigs(Ethereum.USDC, Ethereum.USDT);
+
+        // NOTE: Required for minting and increasing (pool price check).
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+
+        // NOTE: Required for swapping.
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
+    }
+
+    function _minUsdPrice(int24 tick) internal pure returns (uint256) {
+        return _getUsdPriceAtTick(tick, 6, 6, false);
+    }
+
+    function _maxUsdPrice(int24 tick) internal pure returns (uint256) {
+        return _getUsdPriceAtTick(tick, 6, 6, true);
     }
 
 }
@@ -949,7 +1045,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_mintPositionUniswapV4_revertsWhenTicksMisorderedBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -993,7 +1089,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_mintPositionUniswapV4_revertsWhenTickLowerTooLowBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1002,7 +1098,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         deal(Ethereum.USDC, address(almProxy), 1_000_000e6);
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         vm.prank(allocator);
         mainnetController.uniswapV4_mintPosition({
             poolId     : _POOL_ID,
@@ -1026,7 +1122,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_mintPositionUniswapV4_revertsWhenTickUpperTooHighBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1035,7 +1131,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         deal(Ethereum.USDC, address(almProxy), 1_000_000e6);
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         vm.prank(allocator);
         mainnetController.uniswapV4_mintPosition({
             poolId     : _POOL_ID,
@@ -1059,7 +1155,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_mintPositionUniswapV4_revertsWhenTickSpacingTooWideBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 10, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(10), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1092,7 +1188,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_mintPositionUniswapV4_revertsWhenMaxAmountsSurpassedBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -60, 60, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-60), _maxUsdPrice(60), 20);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1149,7 +1245,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         uint256 expectedDecrease = 499.966111e18;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -60, 60, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-60), _maxUsdPrice(60), 20);
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1192,7 +1288,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         uint256 expectedDecrease = 340.756158e6;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -60, 60, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-60), _maxUsdPrice(60), 20);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setRateLimitData(_token0DepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1235,7 +1331,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         uint256 expectedDecrease = 159.209953e6;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -60, 60, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-60), _maxUsdPrice(60), 20);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setRateLimitData(_token1DepositLimitKey, expectedDecrease - 1, 0);
@@ -1277,7 +1373,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
     function test_mintPositionUniswapV4() external {
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -60, 60, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-60), _maxUsdPrice(60), 20);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, 2_000_000e18, 0);
         rateLimits.setRateLimitData(_token0DepositLimitKey,    2_000_000e6, 0);
@@ -1354,7 +1450,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 1_000_000e6);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -9, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-9), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1363,7 +1459,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         deal(Ethereum.USDC, address(almProxy), 1_000_000e6);
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
             poolId            : _POOL_ID,
@@ -1374,7 +1470,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         });
 
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
@@ -1390,7 +1486,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 1_000_000e6);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, -1, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(-1), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1399,7 +1495,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         deal(Ethereum.USDC, address(almProxy), 1_000_000e6);
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
             poolId            : _POOL_ID,
@@ -1410,7 +1506,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         });
 
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
@@ -1426,7 +1522,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 1_000_000e6);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 9);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 9);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1446,7 +1542,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         });
 
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
@@ -1462,7 +1558,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 1_000_000e6);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1523,7 +1619,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         uint256 expectedDecrease = 499.966111e18;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1571,7 +1667,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         uint256 expectedDecrease = 340.756158e6;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setRateLimitData(_token0DepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -1619,7 +1715,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         uint256 expectedDecrease = 159.209953e6;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setRateLimitData(_token1DepositLimitKey, expectedDecrease - 1, 0);
@@ -1666,7 +1762,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10, 0, 10);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, 2_000_000e18, 0);
         rateLimits.setRateLimitData(_token0DepositLimitKey,    2_000_000e6, 0);
@@ -1701,6 +1797,127 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         );
 
         _assertReentrancyGuardWrittenToTwice();
+
+        assertEq(result.amount0Spent, 340.756158e6);
+        assertEq(result.amount1Spent, 159.209953e6);
+    }
+
+    function test_increaseLiquidityUniswapV4_revertsWhenRateLimitExceededBoundary_feeFundedIncrease() external {
+        IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 4_000e12);
+
+        // The position accrues 0.924118 USDT of fees, which is more than the value of the increase.
+        _externalSwap(_POOL_ID, _user, Ethereum.USDT, 1_000_000e6);
+
+        uint256 expectedDecrease = 0.499952e18;
+
+        vm.startPrank(SPARK_PROXY);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease - 1, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,    0.317639e6,           0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,    0.182313e6 - 1,       0);
+        vm.stopPrank();
+
+        deal(Ethereum.USDC, address(almProxy), 10e6);
+        deal(Ethereum.USDT, address(almProxy), 10e6);
+
+        // The accrued fees are not netted against the increase, so both the aggregate and the USDT
+        // rate limits are exceeded, even though the USDT balance of the proxy does not decrease.
+        vm.expectRevert("RateLimits/rate-limit-exceeded");
+        vm.prank(allocator);
+        mainnetController.uniswapV4_increasePosition(_POOL_ID, minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        vm.prank(SPARK_PROXY);
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease, 0);
+
+        vm.expectRevert("RateLimits/rate-limit-exceeded");
+        vm.prank(allocator);
+        mainnetController.uniswapV4_increasePosition(_POOL_ID, minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        vm.prank(SPARK_PROXY);
+        rateLimits.setRateLimitData(_token1DepositLimitKey, 0.182313e6, 0);
+
+        vm.prank(allocator);
+        mainnetController.uniswapV4_increasePosition(_POOL_ID, minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 0);
+        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey),    0);
+        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey),    0);
+
+        assertEq(IERC20Like(Ethereum.USDC).balanceOf(address(almProxy)), 10e6 - 0.317639e6);
+        assertEq(IERC20Like(Ethereum.USDT).balanceOf(address(almProxy)), 10e6 + 0.924118e6 - 0.182313e6);
+    }
+
+    function test_increaseLiquidityUniswapV4_collectsFees() external {
+        IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 4_000e12);
+
+        // The position accrues 0.924118 USDT of fees.
+        _externalSwap(_POOL_ID, _user, Ethereum.USDT, 1_000_000e6);
+
+        vm.startPrank(SPARK_PROXY);
+
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
+
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey, 2_000_000e18, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,    2_000_000e6,  0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,    2_000_000e6,  0);
+
+        vm.stopPrank();
+
+        vm.expectEmit(address(mainnetController));
+        emit IUniswapV4Facet.UniswapV4IncreasePosition(
+            _POOL_ID,
+            minted.tokenId,
+            1_000e6,
+            0.317639e6,
+            0.182313e6
+        );
+
+        // NOTE: Collected fees do not need (or decrease) withdraw rate limits, which are not set.
+        IncreasePositionResult memory result = _increasePosition({
+            tokenId           : minted.tokenId,
+            liquidityIncrease : 1_000e6,
+            amount0Max        : 10e6,
+            amount1Max        : 10e6,
+            fees0             : 0,
+            fees1             : 0.924118e6
+        });
+
+        assertEq(result.amount0Spent, 0.317639e6);
+        assertEq(result.amount1Spent, 0.182313e6);
+
+        assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 2_000_000e18 - 0.499952e18);
+        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey),    2_000_000e6  - 0.317639e6);
+        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey),    2_000_000e6  - 0.182313e6);
+
+        // No fees are left to be collected.
+        result = _increasePosition(minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        assertEq(result.amount0Spent, 0.317639e6);
+        assertEq(result.amount1Spent, 0.182313e6);
+    }
+
+    function test_increaseLiquidityUniswapV4_positionWithoutLiquidity() external {
+        IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 1_000_000e6);
+
+        vm.startPrank(SPARK_PROXY);
+
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
+
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey,  2_000_000e18, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,     2_000_000e6,  0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,     2_000_000e6,  0);
+        rateLimits.setRateLimitData(_aggregateWithdrawLimitKey, 2_000_000e18, 0);
+        rateLimits.setRateLimitData(_token0WithdrawLimitKey,    2_000_000e6,  0);
+        rateLimits.setRateLimitData(_token1WithdrawLimitKey,    2_000_000e6,  0);
+
+        vm.stopPrank();
+
+        _decreasePosition(minted.tokenId, minted.liquidityIncrease, 0, 0);
+
+        assertEq(IPositionManagerLike(_UNISWAP_V4_POSITION_MANAGER).getPositionLiquidity(minted.tokenId), 0);
+
+        // NOTE: A position without liquidity can not be poked to collect fees, which is skipped.
+        IncreasePositionResult memory result = _increasePosition(minted.tokenId, 1_000_000e6, 1_000e6, 1_000e6);
 
         assertEq(result.amount0Spent, 340.756158e6);
         assertEq(result.amount1Spent, 159.209953e6);
@@ -2015,15 +2232,18 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
     /*** swapUniswapV4 Tests                                                                    ***/
     /**********************************************************************************************/
 
-    function test_swapUniswapV4_revertsWhenMaxSlippageNotSet() external {
-        vm.expectRevert("UniswapV4Facet/max-slippage-not-set");
+    function test_swapUniswapV4_revertsWhenSwapMaxSlippageNotSet() external {
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0);
+
+        vm.expectRevert("UniswapV4Facet/swap-max-slippage-not-set");
         vm.prank(allocator);
         mainnetController.uniswapV4_swap(_POOL_ID, address(0), 0, 0);
     }
 
     function test_swapUniswapV4_revertsWhenInputTokenNotForPool() external {
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
 
         vm.expectRevert("UniswapV4Facet/invalid-tokenIn");
         vm.prank(allocator);
@@ -2032,7 +2252,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_revertsWhenRateLimitExceededBoundary_token0() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 1_000_000e6, 0);
         vm.stopPrank();
 
@@ -2060,7 +2280,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_revertsWhenRateLimitExceededBoundary_token1() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token1SwapLimitKey, 1_000_000e6, 0);
         vm.stopPrank();
 
@@ -2088,7 +2308,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_revertsWhenAmountOutMinTooLowBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -2104,7 +2324,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_revertsWhenAmountOutMinNotMetBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -2127,7 +2347,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_revertsWhenFacetAmountOutNotMet() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -2146,7 +2366,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_token0toToken1() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -2172,7 +2392,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
     function test_swapUniswapV4_token1toToken0() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token1SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -2217,7 +2437,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10_000, 10_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10_000), _maxUsdPrice(10_000), 1_000);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey,  1_000_000_000e18, uint256(1_000_000_000e18) / 1 days);
         rateLimits.setRateLimitData(_token0DepositLimitKey,     1_000_000_000e6,  uint256(1_000_000_000e6) / 1 days);
@@ -2256,7 +2476,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
 
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -10_000, 10_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10_000), _maxUsdPrice(10_000), 1_000);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey,  2_000_000e18, uint256(2_000_000e18) / 1 days);
         rateLimits.setRateLimitData(_token0DepositLimitKey,     2_000_000e6,  uint256(2_000_000e6) / 1 days);
@@ -2295,7 +2515,7 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         bytes32 swapLimitKey = swapDirection ? _token0SwapLimitKey : _token1SwapLimitKey;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(swapLimitKey, 1_000_000e18, 0);
         vm.stopPrank();
 
@@ -2347,7 +2567,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_story1() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -60, 60, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-60), _maxUsdPrice(60), 20);
 
         // 1. The allocator mints a position with 1,000,000 liquidity.
         IncreasePositionResult memory increaseResult = _mintPosition({
@@ -2375,17 +2595,26 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
         assertEq(_externalSwap(_POOL_ID, _user, Ethereum.USDT, 1_000_000e6), 1_000_648.496032e6);
 
         // 4. The allocator increases the liquidity position by 50%.
-        increaseResult = _increasePosition(increaseResult.tokenId, 2_000e12, type(uint128).max, type(uint128).max);
+        // NOTE: The fees accrued from the swap (in USDT) are collected to the proxy first, and
+        //       are not netted against the amounts spent.
+        increaseResult = _increasePosition({
+            tokenId           : increaseResult.tokenId,
+            liquidityIncrease : 2_000e12,
+            amount0Max        : type(uint128).max,
+            amount1Max        : type(uint128).max,
+            fees0             : 0,
+            fees1             : 0.924118e6
+        });
 
         assertEq(increaseResult.amount0Spent, 635_276.445136e6);
-        assertEq(increaseResult.amount1Spent, 364_624.424738e6);
+        assertEq(increaseResult.amount1Spent, 364_625.348856e6);
 
         // NOTE: Rate recharged to max since 90 days elapsed.
         expectedDecrease = _to18From6Decimals(increaseResult.amount0Spent) + _to18From6Decimals(increaseResult.amount1Spent);
         assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 20_000_000e18 - expectedDecrease);
 
         assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey), 20_000_000e6 - 635_276.445136e6);
-        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey), 20_000_000e6 - 364_624.424738e6);
+        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey), 20_000_000e6 - 364_625.348856e6);
 
         // 5. 90 days elapse.
         vm.warp(block.timestamp + 90 days);
@@ -2469,7 +2698,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_baseline_priceMid() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Add Liquidity (Current price is expected to be between the range)                  ***/
@@ -2506,7 +2735,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceMidToAbove() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -2563,7 +2792,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceMidToBelow() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -2624,7 +2853,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_baseline_priceBelow() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Add Liquidity (Current price is expected to be below the range)                    ***/
@@ -2661,7 +2890,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceBelowToMid() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -2718,7 +2947,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceBelowToAbove() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -2779,7 +3008,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_baseline_priceAbove() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Add Liquidity (Current price is expected to be above the range)                    ***/
@@ -2816,7 +3045,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceAboveToMid() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -2873,7 +3102,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceAboveToBelow() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -2930,7 +3159,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_attack_priceAboveToBelow_defended() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20);
 
         /******************************************************************************************/
         /*** Get max amounts                                                                    ***/
@@ -2980,7 +3209,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
     function test_uniswapV4_baseline_priceAbove_wideTicks() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 200); // Allow wider tick range.
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 200); // Allow wider tick range.
 
         /******************************************************************************************/
         /*** Add Liquidity (Current price is expected to be above the range)                    ***/
@@ -3014,10 +3243,10 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
         assertEq(decreaseResult.amount0Received + decreaseResult.amount1Received, 9_449_821.223797e6); // Lost 0 USD.
     }
 
-    function test_uniswapV4_attack_priceAboveToBelow_wideTicks() external {
+    function test_uniswapV4_attack_priceAboveToBelow_wideTicks_defendedByPoolPrice() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 200); // Allow wider tick spacing.
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 200); // Allow wider tick spacing.
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -3025,7 +3254,7 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
 
         assertEq(_getCurrentTick(_POOL_ID), -7);
 
-        uint256 amountOut1 = _externalSwap(_POOL_ID, _user, Ethereum.USDC, 3_020_000e6);
+        _externalSwap(_POOL_ID, _user, Ethereum.USDC, 3_020_000e6);
 
         /******************************************************************************************/
         /*** Add Liquidity (Current price was expected to be above the range, but is below)     ***/
@@ -3033,7 +3262,12 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
 
         assertEq(_getCurrentTick(_POOL_ID), -501);
 
-        IncreasePositionResult memory increaseResult = _mintPosition({
+        // NOTE: Even though the ticks of the position are within the limits, the pool price was
+        //       pushed ~5% away from the peg, which is more than the max slippage of 2%. Before
+        //       the pool price check, this mint lost ~50,909 USD to the backrun of the attacker.
+        vm.expectRevert("UniswapV4Facet/pool-usd-price-too-low");
+        vm.prank(allocator);
+        mainnetController.uniswapV4_mintPosition({
             poolId     : _POOL_ID,
             tickLower  : -200,
             tickUpper  : -10,
@@ -3041,40 +3275,12 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
             amount0Max : type(uint128).max,
             amount1Max : type(uint128).max
         });
-
-        assertEq(increaseResult.amount0Spent, 9_549_562.082877e6); // Expected 0 as per baseline
-        assertEq(increaseResult.amount1Spent, 0); // Expected 9_449_821.223798e6 as per baseline
-        assertEq(increaseResult.amount1Spent + increaseResult.amount0Spent, 9_549_562.082877e6); // Expected 9_449_821.223798e6 as per baseline
-
-        /******************************************************************************************/
-        /*** Backrun                                                                            ***/
-        /******************************************************************************************/
-
-        assertEq(_getCurrentTick(_POOL_ID), -501);
-
-        uint256 amountOut2 = _externalSwap(_POOL_ID, _user, Ethereum.USDT, uint128(amountOut1));
-
-        assertEq(amountOut2, 3_067_685.526025e6);
-        assertEq(USDC.balanceOf(_user), 3_067_685.526025e6); // Gained 47_685 USDC.
-        assertEq(USDT.balanceOf(_user), 0);
-
-        /******************************************************************************************/
-        /*** Remove Liquidity                                                                   ***/
-        /******************************************************************************************/
-
-        assertEq(_getCurrentTick(_POOL_ID), -141);
-
-        DecreasePositionResult memory decreaseResult = _decreasePosition(increaseResult.tokenId, 1_000_000_000e6, 0, 0);
-
-        assertEq(decreaseResult.amount0Received, 6_528_153.154390e6);
-        assertEq(decreaseResult.amount1Received, 2_970_499.394905e6);
-        assertEq(decreaseResult.amount0Received + decreaseResult.amount1Received, 9_498_652.549295e6); // Lost 50,909 USD from mint
     }
 
     function test_uniswapV4_attack_priceAboveToBelow_defended_wideTicks() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, -200, 200, 20); // Disallow wider tick spacing.
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-200), _maxUsdPrice(200), 20); // Disallow wider tick spacing.
 
         /******************************************************************************************/
         /*** Frontrun                                                                           ***/
@@ -3122,6 +3328,24 @@ abstract contract UniswapV4_USDT_USDS_TestBase is UniswapV4_TestBase {
         _token1WithdrawLimitKey    = mainnetController.uniswapV4_getAssetWithdrawRateLimitKey(_POOL_ID, Ethereum.USDS);
         _token0SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDT);
         _token1SwapLimitKey        = mainnetController.uniswapV4_getSwapRateLimitKey(_POOL_ID, Ethereum.USDS);
+
+        _setPeggedTokenConfigs(Ethereum.USDT, Ethereum.USDS);
+
+        // NOTE: Required for minting and increasing (pool price check).
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+
+        // NOTE: Required for swapping.
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
+    }
+
+    function _minUsdPrice(int24 tick) internal pure returns (uint256) {
+        return _getUsdPriceAtTick(tick, 6, 18, false);
+    }
+
+    function _maxUsdPrice(int24 tick) internal pure returns (uint256) {
+        return _getUsdPriceAtTick(tick, 6, 18, true);
     }
 }
 
@@ -3146,7 +3370,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_mintPositionUniswapV4_revertsWhenTicksMisorderedBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(280_000), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3190,7 +3414,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_mintPositionUniswapV4_revertsWhenTickLowerTooLowBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_300, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_300), _maxUsdPrice(280_000), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3199,7 +3423,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
         deal(Ethereum.USDS, address(almProxy), 1_000_000e18);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         vm.prank(allocator);
         mainnetController.uniswapV4_mintPosition({
             poolId     : _POOL_ID,
@@ -3223,7 +3447,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_mintPositionUniswapV4_revertsWhenTickUpperTooHighBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(276_600), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3232,7 +3456,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
         deal(Ethereum.USDS, address(almProxy), 1_000_000e18);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         vm.prank(allocator);
         mainnetController.uniswapV4_mintPosition({
             poolId     : _POOL_ID,
@@ -3256,7 +3480,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_mintPositionUniswapV4_revertsWhenTickSpacingTooWideBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_300, 276_600, 100);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_300), _maxUsdPrice(276_600), 100);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3289,7 +3513,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_mintPositionUniswapV4_revertsWhenMaxAmountsSurpassedBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(280_000), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3346,7 +3570,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         uint256 expectedDecrease = 29_773.913458368778256533e18;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(280_000), 1_000);
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3389,7 +3613,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         uint256 expectedDecrease = 12_871.843781e6;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(280_000), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setRateLimitData(_token0DepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3432,7 +3656,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         uint256 expectedDecrease = 16_902.069677368778256533e18;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(280_000), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setRateLimitData(_token1DepositLimitKey, expectedDecrease - 1, 0);
@@ -3474,7 +3698,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
     function test_mintPositionUniswapV4() external {
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 270_000, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(270_000), _maxUsdPrice(280_000), 1_000);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, 2_000_000e18, 0);
         rateLimits.setRateLimitData(_token0DepositLimitKey,    2_000_000e6,  0);
@@ -3551,7 +3775,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, 276_000, 276_600, 1_000_000e12);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_001, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_001), _maxUsdPrice(276_600), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3570,7 +3794,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         deal(Ethereum.USDT, address(almProxy), amount0Forecasted);
         deal(Ethereum.USDS, address(almProxy), amount1Forecasted);
 
-        vm.expectRevert("UniswapV4Facet/tickLower-too-low");
+        vm.expectRevert("UniswapV4Facet/tickLower-usd-price-too-low");
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
             poolId            : _POOL_ID,
@@ -3581,7 +3805,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         });
 
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
@@ -3597,7 +3821,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, 276_000, 276_600, 1_000_000e12);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_599, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_599), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3616,7 +3840,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         deal(Ethereum.USDT, address(almProxy), amount0Forecasted);
         deal(Ethereum.USDS, address(almProxy), amount1Forecasted);
 
-        vm.expectRevert("UniswapV4Facet/tickUpper-too-high");
+        vm.expectRevert("UniswapV4Facet/tickUpper-usd-price-too-high");
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
             poolId            : _POOL_ID,
@@ -3627,7 +3851,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         });
 
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
@@ -3643,7 +3867,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, 276_000, 276_600, 1_000_000e12);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 599);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 599);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3673,7 +3897,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         });
 
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 600);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 600);
 
         vm.prank(allocator);
         mainnetController.uniswapV4_increasePosition({
@@ -3689,7 +3913,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, 276_000, 276_600, 1_000_000e12);
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3750,7 +3974,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         uint256 expectedDecrease = 29_773.913458368778256533e18;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3798,7 +4022,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         uint256 expectedDecrease = 12_871.843781e6;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setRateLimitData(_token0DepositLimitKey, expectedDecrease - 1, 0);
         rateLimits.setUnlimitedRateLimitData(_token1DepositLimitKey);
@@ -3846,7 +4070,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         uint256 expectedDecrease = 16_902.069677368778256533e18;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
         rateLimits.setUnlimitedRateLimitData(_aggregateDepositLimitKey);
         rateLimits.setUnlimitedRateLimitData(_token0DepositLimitKey);
         rateLimits.setRateLimitData(_token1DepositLimitKey, expectedDecrease - 1, 0);
@@ -3893,7 +4117,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_000, 276_600, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_000), _maxUsdPrice(276_600), 1_000);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey, 2_000_000e18, 0);
         rateLimits.setRateLimitData(_token0DepositLimitKey,    2_000_000e6,  0);
@@ -4242,15 +4466,18 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
     /*** swapUniswapV4 Tests                                                                    ***/
     /**********************************************************************************************/
 
-    function test_swapUniswapV4_revertsWhenMaxSlippageNotSet() external {
-        vm.expectRevert("UniswapV4Facet/max-slippage-not-set");
+    function test_swapUniswapV4_revertsWhenSwapMaxSlippageNotSet() external {
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0);
+
+        vm.expectRevert("UniswapV4Facet/swap-max-slippage-not-set");
         vm.prank(allocator);
         mainnetController.uniswapV4_swap(_POOL_ID, address(0), 0, 0);
     }
 
     function test_swapUniswapV4_revertsWhenInputTokenNotForPool() external {
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
 
         vm.expectRevert("UniswapV4Facet/invalid-tokenIn");
         vm.prank(allocator);
@@ -4259,7 +4486,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_revertsWhenRateLimitExceededBoundary_token0() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 10_000e6, 0);
         vm.stopPrank();
 
@@ -4287,7 +4514,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_revertsWhenRateLimitExceededBoundary_token1() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token1SwapLimitKey, 1_000e18, 0);
         vm.stopPrank();
 
@@ -4315,7 +4542,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_revertsWhenAmountOutMinTooLowBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -4331,7 +4558,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_revertsWhenAmountOutMinNotMetBoundary() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -4354,7 +4581,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_revertsWhenFacetAmountOutNotMet() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -4373,7 +4600,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_token0toToken1() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token0SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -4399,7 +4626,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
     function test_swapUniswapV4_token1toToken0() external {
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(_token1SwapLimitKey, 2_000_000e18, 0);
         vm.stopPrank();
 
@@ -4444,7 +4671,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 100_000, 400_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(100_000), _maxUsdPrice(400_000), 1_000);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey,  1_000_000_000e18, uint256(1_000_000_000e18) / 1 days);
         rateLimits.setRateLimitData(_token0DepositLimitKey,     1_000_000_000e6,  uint256(1_000_000_000e6) / 1 days);
@@ -4483,7 +4710,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
 
         vm.startPrank(SPARK_PROXY);
 
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 100_000, 400_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(100_000), _maxUsdPrice(400_000), 1_000);
 
         rateLimits.setRateLimitData(_aggregateDepositLimitKey,  2_000_000e18, uint256(2_000_000e18) / 1 days);
         rateLimits.setRateLimitData(_token0DepositLimitKey,     2_000_000e6,  uint256(2_000_000e6) / 1 days);
@@ -4529,7 +4756,7 @@ contract MainnetController_UniswapV4_USDT_USDS_Tests is UniswapV4_USDT_USDS_Test
         bytes32 swapLimitKey = swapDirection ? _token0SwapLimitKey : _token1SwapLimitKey;
 
         vm.startPrank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_POOL_ID, 0.98e18);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_POOL_ID, 0.98e18);
         rateLimits.setRateLimitData(swapLimitKey, 1_000_000e18, 0);
         vm.stopPrank();
 
@@ -4585,7 +4812,7 @@ contract MainnetController_UniswapV4_USDT_USDS_E2ETests is UniswapV4_USDT_USDS_T
     function test_uniswapV4_story1() external {
         // Setup the pool and the controller.
         vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setTickLimits(_POOL_ID, 276_300, 280_000, 1_000);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(276_300), _maxUsdPrice(280_000), 1_000);
 
         // 1. The allocator mints a position with 1,000,000 liquidity.
         IncreasePositionResult memory increaseResult = _mintPosition({
@@ -4613,16 +4840,25 @@ contract MainnetController_UniswapV4_USDT_USDS_E2ETests is UniswapV4_USDT_USDS_T
         assertEq(_externalSwap(_POOL_ID, _user, Ethereum.USDT, 500_000e6), 500_159.667307969852203416e18);
 
         // 4. The allocator increases the liquidity position by 50%.
-        increaseResult = _increasePosition(increaseResult.tokenId, 2_000e17, type(uint128).max, type(uint128).max);
+        // NOTE: The fees accrued from the swap (in USDT) are collected to the proxy first, and
+        //       are not netted against the amounts spent.
+        increaseResult = _increasePosition({
+            tokenId           : increaseResult.tokenId,
+            liquidityIncrease : 2_000e17,
+            amount0Max        : type(uint128).max,
+            amount1Max        : type(uint128).max,
+            fees0             : 49.761739e6,
+            fees1             : 0
+        });
 
-        assertEq(increaseResult.amount0Spent, 840_712.962029e6);
+        assertEq(increaseResult.amount0Spent, 840_762.723768e6);
         assertEq(increaseResult.amount1Spent, 157_636.030550204975395201e18);
 
         // NOTE: Rate recharged to max since 90 days elapsed.
         expectedDecrease = _to18From6Decimals(increaseResult.amount0Spent) + increaseResult.amount1Spent;
         assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 2_000_000e18 - expectedDecrease);
 
-        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey), 2_000_000e6 - 840_712.962029e6);
+        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey), 2_000_000e6 - 840_762.723768e6);
         assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey), 2_000_000e18 - 157_636.030550204975395201e18);
 
         // 5. 90 days elapse.
