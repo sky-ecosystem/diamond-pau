@@ -99,11 +99,13 @@ See [UNIV3_UNIV4_COMPARISON.md](./UNIV3_UNIV4_COMPARISON.md) for a detailed comp
 
 Uniswap V4 operations use several rate limit keys per pool:
 
-- **Aggregate deposit rate limit:** Controls the USD value (1e18 precision, see [Token Valuation](#token-valuation)) deposited into the pool, net of any tokens received during the same call (e.g. fees)
+- **Aggregate deposit rate limit:** Controls the USD value (1e18 precision, see [Token Valuation](#token-valuation)) deposited into the pool
 - **Asset deposit rate limits:** Controls the amount of a specific token (in its native decimals) deposited into the pool
 - **Asset swap rate limits:** Controls the amount of a specific token (in its native decimals) that can be swapped in via `swap`. Decreased by the nominal `amountIn` before the swap, not by the amount actually taken
 - **Aggregate withdraw rate limit:** Controls the USD value (1e18 precision) withdrawn from the pool, including collected fees
 - **Asset withdraw rate limits:** Controls the amount of a specific token (in its native decimals) withdrawn from the pool, including collected fees
+
+Fees accrued by a position are collected to the `ALMProxy` at the start of `increasePosition`, before the balances used for the deposit rate limits are read. They are therefore not netted against the increase, which always consumes the deposit rate limits in full, and fees collected this way do not consume the withdraw rate limits.
 
 ### Slippage Protection
 

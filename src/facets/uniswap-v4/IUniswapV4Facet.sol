@@ -196,6 +196,9 @@ interface IUniswapV4Facet is IFacet {
      * @notice Increases the liquidity of an existing position.
      * @dev    Requires the current price of the pool, in USD terms, to be within the max slippage
      *         of the pool from the peg (i.e. within `[maxSlippage, 1e36 / maxSlippage]`).
+     *         Fees accrued by the position are collected to the proxy before the increase, without
+     *         decreasing the withdraw rate limits, so that they are not netted against the
+     *         increase, which always decreases the deposit rate limits in full.
      * @param  poolId            Uniswap V4 pool identifier.
      * @param  tokenId           NFT token ID of the position.
      * @param  liquidityIncrease Amount of liquidity to add.

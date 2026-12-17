@@ -287,6 +287,23 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         internal
         returns (IncreasePositionResult memory result)
     {
+        return _increasePosition(tokenId, liquidityIncrease, amount0Max, amount1Max, 0, 0);
+    }
+
+    /// @dev `fees0` and `fees1` are the fees accrued by the position, which are expected to be
+    ///      collected to the proxy before the increase (without decreasing any rate limit), so
+    ///      that the amounts spent are the full amounts added to the position.
+    function _increasePosition(
+        uint256 tokenId,
+        uint128 liquidityIncrease,
+        uint128 amount0Max,
+        uint128 amount1Max,
+        uint256 fees0,
+        uint256 fees1
+    )
+        internal
+        returns (IncreasePositionResult memory result)
+    {
         (
             PoolKey memory poolKey,
             PositionInfo positionInfo
@@ -307,9 +324,12 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         uint256 token0BeforeCall = _getBalanceOf(poolKey.currency0, address(almProxy));
         uint256 token1BeforeCall = _getBalanceOf(poolKey.currency1, address(almProxy));
 
-        uint256 aggregateRateLimitBeforeCall = rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey);
-        uint256 token0RateLimitBeforeCall    = rateLimits.getCurrentRateLimit(_token0DepositLimitKey);
-        uint256 token1RateLimitBeforeCall    = rateLimits.getCurrentRateLimit(_token1DepositLimitKey);
+        // NOTE: Aggregate, token0 and token1 deposit rate limits (in an array to avoid stack too deep).
+        uint256[3] memory rateLimitsBeforeCall = [
+            rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
+            rateLimits.getCurrentRateLimit(_token0DepositLimitKey),
+            rateLimits.getCurrentRateLimit(_token1DepositLimitKey)
+        ];
 
         uint256 positionLiquidityBeforeCall = IPositionManagerLike(_UNISWAP_V4_POSITION_MANAGER).getPositionLiquidity(tokenId);
 
@@ -317,8 +337,8 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         mainnetController.uniswapV4_increasePosition(keccak256(abi.encode(poolKey)), tokenId, liquidityIncrease, amount0Max, amount1Max);
 
         result.tokenId           = tokenId;
-        result.amount0Spent      = token0BeforeCall - _getBalanceOf(poolKey.currency0, address(almProxy));
-        result.amount1Spent      = token1BeforeCall - _getBalanceOf(poolKey.currency1, address(almProxy));
+        result.amount0Spent      = token0BeforeCall + fees0 - _getBalanceOf(poolKey.currency0, address(almProxy));
+        result.amount1Spent      = token1BeforeCall + fees1 - _getBalanceOf(poolKey.currency1, address(almProxy));
         result.liquidityIncrease = liquidityIncrease;
         result.tickLower         = positionInfo.tickLower();
         result.tickUpper         = positionInfo.tickUpper();
@@ -327,18 +347,18 @@ abstract contract UniswapV4_TestBase is ForkTestBase {
         assertLe(result.amount1Spent, amount1Max);
 
         assertEq(
-            aggregateRateLimitBeforeCall - rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
+            rateLimitsBeforeCall[0] - rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey),
             _toNormalizedAmount(poolKey.currency0, result.amount0Spent) +
             _toNormalizedAmount(poolKey.currency1, result.amount1Spent)
         );
 
         assertEq(
-            token0RateLimitBeforeCall - rateLimits.getCurrentRateLimit(_token0DepositLimitKey),
+            rateLimitsBeforeCall[1] - rateLimits.getCurrentRateLimit(_token0DepositLimitKey),
             result.amount0Spent
         );
 
         assertEq(
-            token1RateLimitBeforeCall - rateLimits.getCurrentRateLimit(_token1DepositLimitKey),
+            rateLimitsBeforeCall[2] - rateLimits.getCurrentRateLimit(_token1DepositLimitKey),
             result.amount1Spent
         );
 
@@ -1782,6 +1802,127 @@ contract MainnetController_UniswapV4_USDC_USDT_Tests is UniswapV4_USDC_USDT_Test
         assertEq(result.amount1Spent, 159.209953e6);
     }
 
+    function test_increaseLiquidityUniswapV4_revertsWhenRateLimitExceededBoundary_feeFundedIncrease() external {
+        IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 4_000e12);
+
+        // The position accrues 0.924118 USDT of fees, which is more than the value of the increase.
+        _externalSwap(_POOL_ID, _user, Ethereum.USDT, 1_000_000e6);
+
+        uint256 expectedDecrease = 0.499952e18;
+
+        vm.startPrank(SPARK_PROXY);
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease - 1, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,    0.317639e6,           0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,    0.182313e6 - 1,       0);
+        vm.stopPrank();
+
+        deal(Ethereum.USDC, address(almProxy), 10e6);
+        deal(Ethereum.USDT, address(almProxy), 10e6);
+
+        // The accrued fees are not netted against the increase, so both the aggregate and the USDT
+        // rate limits are exceeded, even though the USDT balance of the proxy does not decrease.
+        vm.expectRevert("RateLimits/rate-limit-exceeded");
+        vm.prank(allocator);
+        mainnetController.uniswapV4_increasePosition(_POOL_ID, minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        vm.prank(SPARK_PROXY);
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey, expectedDecrease, 0);
+
+        vm.expectRevert("RateLimits/rate-limit-exceeded");
+        vm.prank(allocator);
+        mainnetController.uniswapV4_increasePosition(_POOL_ID, minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        vm.prank(SPARK_PROXY);
+        rateLimits.setRateLimitData(_token1DepositLimitKey, 0.182313e6, 0);
+
+        vm.prank(allocator);
+        mainnetController.uniswapV4_increasePosition(_POOL_ID, minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 0);
+        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey),    0);
+        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey),    0);
+
+        assertEq(IERC20Like(Ethereum.USDC).balanceOf(address(almProxy)), 10e6 - 0.317639e6);
+        assertEq(IERC20Like(Ethereum.USDT).balanceOf(address(almProxy)), 10e6 + 0.924118e6 - 0.182313e6);
+    }
+
+    function test_increaseLiquidityUniswapV4_collectsFees() external {
+        IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 4_000e12);
+
+        // The position accrues 0.924118 USDT of fees.
+        _externalSwap(_POOL_ID, _user, Ethereum.USDT, 1_000_000e6);
+
+        vm.startPrank(SPARK_PROXY);
+
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
+
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey, 2_000_000e18, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,    2_000_000e6,  0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,    2_000_000e6,  0);
+
+        vm.stopPrank();
+
+        vm.expectEmit(address(mainnetController));
+        emit IUniswapV4Facet.UniswapV4IncreasePosition(
+            _POOL_ID,
+            minted.tokenId,
+            1_000e6,
+            0.317639e6,
+            0.182313e6
+        );
+
+        // NOTE: Collected fees do not need (or decrease) withdraw rate limits, which are not set.
+        IncreasePositionResult memory result = _increasePosition({
+            tokenId           : minted.tokenId,
+            liquidityIncrease : 1_000e6,
+            amount0Max        : 10e6,
+            amount1Max        : 10e6,
+            fees0             : 0,
+            fees1             : 0.924118e6
+        });
+
+        assertEq(result.amount0Spent, 0.317639e6);
+        assertEq(result.amount1Spent, 0.182313e6);
+
+        assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 2_000_000e18 - 0.499952e18);
+        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey),    2_000_000e6  - 0.317639e6);
+        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey),    2_000_000e6  - 0.182313e6);
+
+        // No fees are left to be collected.
+        result = _increasePosition(minted.tokenId, 1_000e6, 10e6, 10e6);
+
+        assertEq(result.amount0Spent, 0.317639e6);
+        assertEq(result.amount1Spent, 0.182313e6);
+    }
+
+    function test_increaseLiquidityUniswapV4_positionWithoutLiquidity() external {
+        IncreasePositionResult memory minted = _setupLiquidity(_POOL_ID, -10, 0, 1_000_000e6);
+
+        vm.startPrank(SPARK_PROXY);
+
+        mainnetController.uniswapV4_setTickLimits(_POOL_ID, _minUsdPrice(-10), _maxUsdPrice(0), 10);
+
+        rateLimits.setRateLimitData(_aggregateDepositLimitKey,  2_000_000e18, 0);
+        rateLimits.setRateLimitData(_token0DepositLimitKey,     2_000_000e6,  0);
+        rateLimits.setRateLimitData(_token1DepositLimitKey,     2_000_000e6,  0);
+        rateLimits.setRateLimitData(_aggregateWithdrawLimitKey, 2_000_000e18, 0);
+        rateLimits.setRateLimitData(_token0WithdrawLimitKey,    2_000_000e6,  0);
+        rateLimits.setRateLimitData(_token1WithdrawLimitKey,    2_000_000e6,  0);
+
+        vm.stopPrank();
+
+        _decreasePosition(minted.tokenId, minted.liquidityIncrease, 0, 0);
+
+        assertEq(IPositionManagerLike(_UNISWAP_V4_POSITION_MANAGER).getPositionLiquidity(minted.tokenId), 0);
+
+        // NOTE: A position without liquidity can not be poked to collect fees, which is skipped.
+        IncreasePositionResult memory result = _increasePosition(minted.tokenId, 1_000_000e6, 1_000e6, 1_000e6);
+
+        assertEq(result.amount0Spent, 340.756158e6);
+        assertEq(result.amount1Spent, 159.209953e6);
+    }
+
     /**********************************************************************************************/
     /*** decreaseLiquidityUniswapV4 Tests                                                       ***/
     /**********************************************************************************************/
@@ -2454,17 +2595,26 @@ contract MainnetController_UniswapV4_USDC_USDT_E2ETests is UniswapV4_USDC_USDT_T
         assertEq(_externalSwap(_POOL_ID, _user, Ethereum.USDT, 1_000_000e6), 1_000_648.496032e6);
 
         // 4. The allocator increases the liquidity position by 50%.
-        increaseResult = _increasePosition(increaseResult.tokenId, 2_000e12, type(uint128).max, type(uint128).max);
+        // NOTE: The fees accrued from the swap (in USDT) are collected to the proxy first, and
+        //       are not netted against the amounts spent.
+        increaseResult = _increasePosition({
+            tokenId           : increaseResult.tokenId,
+            liquidityIncrease : 2_000e12,
+            amount0Max        : type(uint128).max,
+            amount1Max        : type(uint128).max,
+            fees0             : 0,
+            fees1             : 0.924118e6
+        });
 
         assertEq(increaseResult.amount0Spent, 635_276.445136e6);
-        assertEq(increaseResult.amount1Spent, 364_624.424738e6);
+        assertEq(increaseResult.amount1Spent, 364_625.348856e6);
 
         // NOTE: Rate recharged to max since 90 days elapsed.
         expectedDecrease = _to18From6Decimals(increaseResult.amount0Spent) + _to18From6Decimals(increaseResult.amount1Spent);
         assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 20_000_000e18 - expectedDecrease);
 
         assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey), 20_000_000e6 - 635_276.445136e6);
-        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey), 20_000_000e6 - 364_624.424738e6);
+        assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey), 20_000_000e6 - 364_625.348856e6);
 
         // 5. 90 days elapse.
         vm.warp(block.timestamp + 90 days);
@@ -4690,16 +4840,25 @@ contract MainnetController_UniswapV4_USDT_USDS_E2ETests is UniswapV4_USDT_USDS_T
         assertEq(_externalSwap(_POOL_ID, _user, Ethereum.USDT, 500_000e6), 500_159.667307969852203416e18);
 
         // 4. The allocator increases the liquidity position by 50%.
-        increaseResult = _increasePosition(increaseResult.tokenId, 2_000e17, type(uint128).max, type(uint128).max);
+        // NOTE: The fees accrued from the swap (in USDT) are collected to the proxy first, and
+        //       are not netted against the amounts spent.
+        increaseResult = _increasePosition({
+            tokenId           : increaseResult.tokenId,
+            liquidityIncrease : 2_000e17,
+            amount0Max        : type(uint128).max,
+            amount1Max        : type(uint128).max,
+            fees0             : 49.761739e6,
+            fees1             : 0
+        });
 
-        assertEq(increaseResult.amount0Spent, 840_712.962029e6);
+        assertEq(increaseResult.amount0Spent, 840_762.723768e6);
         assertEq(increaseResult.amount1Spent, 157_636.030550204975395201e18);
 
         // NOTE: Rate recharged to max since 90 days elapsed.
         expectedDecrease = _to18From6Decimals(increaseResult.amount0Spent) + increaseResult.amount1Spent;
         assertEq(rateLimits.getCurrentRateLimit(_aggregateDepositLimitKey), 2_000_000e18 - expectedDecrease);
 
-        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey), 2_000_000e6 - 840_712.962029e6);
+        assertEq(rateLimits.getCurrentRateLimit(_token0DepositLimitKey), 2_000_000e6 - 840_762.723768e6);
         assertEq(rateLimits.getCurrentRateLimit(_token1DepositLimitKey), 2_000_000e18 - 157_636.030550204975395201e18);
 
         // 5. 90 days elapse.

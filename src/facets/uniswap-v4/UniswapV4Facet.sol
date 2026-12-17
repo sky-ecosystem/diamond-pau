@@ -67,6 +67,8 @@ interface IPositionManagerLike {
         view
         returns (PoolKey memory, PositionInfo);
 
+    function getPositionLiquidity(uint256 tokenId) external view returns (uint128 liquidity);
+
     function nextTokenId() external view returns (uint256);
 
     function poolKeys(bytes25 poolId) external view returns (PoolKey memory);
@@ -353,6 +355,8 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         // outdated tick limits, or was transferred to the proxy.
         _checkUsdPrices(poolId, poolKey, info.tickLower(), info.tickUpper());
 
+        _collectFees(poolKey, tokenId);
+
         bytes memory callData = _getIncreaseLiquidityCallData({
             poolKey           : poolKey,
             tokenId           : tokenId,
@@ -611,6 +615,22 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         );
     }
 
+    function _collectFees(PoolKey memory poolKey, uint256 tokenId) internal {
+        if (IPositionManagerLike(positionManager).getPositionLiquidity(tokenId) == 0) return;
+
+        // NOTE: Collected fees do not decrease the withdraw rate limits.
+        IALMProxy(_getSharedControllerStorage().proxy).doCall(
+            positionManager,
+            _getDecreaseLiquidityCallData({
+                poolKey           : poolKey,
+                tokenId           : tokenId,
+                liquidityDecrease : 0,
+                amount0Min        : 0,
+                amount1Min        : 0
+            })
+        );
+    }
+
     function _increaseLiquidity(
         bytes32        poolId,
         address        token0,
@@ -649,7 +669,8 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
             _getTokenUsdValue(token1, endingBalance1,   true)
         );
 
-        // NOTE: Rate limit decrease is net of any token0 or token1 received due to fees.
+        // NOTE: Fees of an existing position are collected before the starting balances are read
+        //       (see `increasePosition`), so the rate limit decrease is not net of those fees.
         _decreaseRateLimit(getAggregateDepositRateLimitKey(poolId), aggregateAmount);
 
         amount0 = uint128(_clampedSub(startingBalance0, endingBalance0));
