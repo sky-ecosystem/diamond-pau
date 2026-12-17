@@ -955,7 +955,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/usd-price-out-of-bounds");
 
-        // Withdrawals are never blocked, and are charged at the reference USD price.
+        // Withdrawals and are charged at the reference USD price and only blocked when TokenConfig isn't set
         _assertDecreaseChargedAtUsdPrices(tokenId, _getClampedUsdPrice(_token0), _getClampedUsdPrice(_token1));
 
         assertEq(_getClampedUsdPrice(_vault), refUsdPrice);
@@ -1004,7 +1004,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
 
         _assertAddingExposureReverts(tokenId, tickLower, tickUpper, "UniswapV4Facet/usd-price-out-of-bounds");
 
-        // Withdrawals are never blocked, and are charged at the max USD price.
+        // Withdrawals and are charged at the reference USD price and only blocked when TokenConfig isn't set
         assertEq(_getClampedUsdPrice(_vault), maxUsdPrice);
 
         _assertDecreaseChargedAtUsdPrices(tokenId, _getClampedUsdPrice(_token0), _getClampedUsdPrice(_token1));
@@ -1033,7 +1033,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
         vm.expectRevert();
         this.externalSwap(_token1, uint128(1_000 * _unit1), 0);
 
-        // Withdrawals are never blocked, and are charged at the reference USD price.
+        // Withdrawals and are charged at the reference USD price and only blocked when TokenConfig isn't set
         _assertDecreaseChargedAtUsdPrices(tokenId, usdPrice0, usdPrice1);
     }
 
