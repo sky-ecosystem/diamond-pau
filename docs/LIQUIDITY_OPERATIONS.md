@@ -115,7 +115,7 @@ Uniswap V4 operations use different slippage models depending on the operation:
 
 ### Token Valuation
 
-Every token of a pool must be configured via `setTokenConfig` before it can be used to mint, increase, decrease, swap or decrease, so that no token is ever implicitly valued at par:
+Every token of a pool must be configured via `setTokenConfig` before it can be used to mint, increase, swap or decrease, so that no token is ever implicitly valued at par:
 
 - **`PEGGED`:** USD-pegged token (e.g. USDC, USDT, USDS), where one whole token is valued at 1 USD. Configuring a token that implements `convertToAssets` (i.e. a vault) as `PEGGED` reverts, but this can not detect yield-bearing tokens that do not expose their exchange rate that way (e.g. bridged vault shares), which must never be configured as `PEGGED`.
 - **`VAULT`:** ERC4626 vault with a USD-pegged underlying asset (e.g. sUSDS, skyUSDT), where one whole share is valued at its exchange rate (`convertToAssets`), with the asset valued at par.
