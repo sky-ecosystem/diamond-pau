@@ -203,6 +203,7 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         _setTickLimits(_fairUnderlyingTick - _TICK_RANGE, _fairUnderlyingTick + _TICK_RANGE);
 
         _setMaxSlippage(_DEFAULT_MAX_SLIPPAGE);
+        _setSwapMaxSlippage(_DEFAULT_MAX_SLIPPAGE);
 
         deal(_token0, address(almProxy), 10_000_000 * _unit0);
         deal(_token1, address(almProxy), 10_000_000 * _unit1);
@@ -465,6 +466,11 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
         mainnetController.uniswapV4_setMaxSlippage(_poolId, maxSlippage);
     }
 
+    function _setSwapMaxSlippage(uint256 swapMaxSlippage) internal {
+        vm.prank(SPARK_PROXY);
+        mainnetController.uniswapV4_setSwapMaxSlippage(_poolId, swapMaxSlippage);
+    }
+
     function _getRefUsdPrice(address token) internal view returns (uint256 refUsdPrice) {
         ( , , refUsdPrice, , ) = mainnetController.uniswapV4_getTokenConfig(token);
     }
@@ -617,6 +623,21 @@ abstract contract UniswapV4_UsdPrice_TestBase is UniswapV4_TestBase {
 
         // Decreasing is not subject to the pool price check.
         this.externalDecrease(tokenId);
+
+        // Swapping is bound by the swap max slippage, which is set separately.
+        uint128 amountIn = uint128(1_000 * _unit0);
+
+        _swap(
+            _poolId,
+            _token0,
+            amountIn,
+            _getLowestAmountOutMin(_token0, _token1, amountIn, _DEFAULT_MAX_SLIPPAGE)
+        );
+
+        _setSwapMaxSlippage(0);
+
+        vm.expectRevert("UniswapV4Facet/swap-max-slippage-not-set");
+        this.externalSwap(_token0, amountIn, 1);
     }
 
     function test_uniswapV4_poolPrice_tooLowBoundary() external {
@@ -878,7 +899,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
     }
 
     function test_uniswapV4_yieldBearing_refUsdPriceMovesUpOnSwap() external {
-        _setMaxSlippage(0.99e18);
+        _setSwapMaxSlippage(0.99e18);
 
         skip(1 days);
 
@@ -1126,8 +1147,7 @@ abstract contract UniswapV4_YieldBearing_Tests is UniswapV4_UsdPrice_TestBase {
     function _test_swap_maxSlippageInUsdValue(address tokenIn, address tokenOut, uint256 amountIn)
         internal
     {
-        vm.prank(SPARK_PROXY);
-        mainnetController.uniswapV4_setMaxSlippage(_poolId, 0.999e18);
+        _setSwapMaxSlippage(0.999e18);
 
         uint128 amountOutMin = _getLowestAmountOutMin(tokenIn, tokenOut, amountIn, 0.999e18);
 

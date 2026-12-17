@@ -119,7 +119,10 @@ require(maxSlippage != 0, "CurveFacet/max-slippage-not-set");
 require(maxSlippage != 0, "AaveFacet/max-slippage-not-set");
 require(maxSlippage != 0, "AaveV4Facet/max-slippage-not-set");
 require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+require(swapMaxSlippage != 0, "UniswapV4Facet/swap-max-slippage-not-set");
 ```
+
+`UniswapV4Facet` keeps two per-pool values. `maxSlippage` bounds how far the pool price can be from the peg (in USD terms) when minting or increasing a position. `swapMaxSlippage` bounds the USD value of a swap's `amountOutMin` against the USD value of its `amountIn`, and reverts with `UniswapV4Facet/amountOutMin-too-low`. In a depeg, a swap that buys the depegged token can still lose up to the size of the depeg.
 
 **Rationale:** Zero slippage would disable protection, allowing arbitrarily bad trades by compromised allocators.
 

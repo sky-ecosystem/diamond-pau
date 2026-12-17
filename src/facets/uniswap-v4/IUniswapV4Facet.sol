@@ -89,6 +89,13 @@ interface IUniswapV4Facet is IFacet {
     event UniswapV4MaxSlippageSet(bytes32 indexed poolId, uint256 maxSlippage);
 
     /**
+     * @notice Emitted when the swap max slippage for a pool is updated.
+     * @param  poolId          Uniswap V4 pool identifier.
+     * @param  swapMaxSlippage New swap max slippage in 1e18 precision (1e18 = no slippage).
+     */
+    event UniswapV4SwapMaxSlippageSet(bytes32 indexed poolId, uint256 swapMaxSlippage);
+
+    /**
      * @notice Emitted when a new liquidity position is minted.
      * @param  poolId    Uniswap V4 pool identifier.
      * @param  tokenId   NFT token ID of the new position.
@@ -226,14 +233,25 @@ interface IUniswapV4Facet is IFacet {
         external;
 
     /**
-     * @notice Sets the max slippage for a Uniswap V4 pool.
-     * @dev    Applies to the USD value of the output of swaps, and to the deviation of the pool
-     *         price from the peg (in USD terms) when minting or increasing positions. Setting it
-     *         to zero disables swapping, minting and increasing for the pool.
+     * @notice Sets the max slippage for minting and increasing positions on a Uniswap V4 pool.
+     * @dev    Applies to the deviation of the pool price from the peg (in USD terms) when minting
+     *         or increasing positions. Setting it to zero disables minting and increasing for the
+     *         pool. Swaps are bound separately (see `setSwapMaxSlippage`).
      * @param  poolId      Uniswap V4 pool identifier.
      * @param  maxSlippage Max slippage in 1e18 precision (1e18 = no slippage).
      */
     function setMaxSlippage(bytes32 poolId, uint256 maxSlippage) external;
+
+    /**
+     * @notice Sets the swap max slippage for a Uniswap V4 pool.
+     * @dev    Bounds the USD value of the minimum output of a swap against the USD value of its
+     *         input (see `setTokenConfig`), so it is intended for pools of like-valued assets.
+     *         Setting it to zero disables swapping for the pool. In a depeg, buying the depegged
+     *         token can still lose up to the size of the depeg.
+     * @param  poolId          Uniswap V4 pool identifier.
+     * @param  swapMaxSlippage Swap max slippage in 1e18 precision (1e18 = no slippage).
+     */
+    function setSwapMaxSlippage(bytes32 poolId, uint256 swapMaxSlippage) external;
 
     /**
      * @notice Sets the tick limits for liquidity positions on a pool.
@@ -294,7 +312,9 @@ interface IUniswapV4Facet is IFacet {
     function setTokenConfig(address token, TokenKind kind, uint256 maxGrowthPerYear) external;
 
     /**
-     * @notice Swaps tokens via the Uniswap V4 Universal Router (exact input).
+     * @notice Swaps tokens via the Uniswap V4 Universal Router (exact input). Reverts if the USD
+     *         value of `amountOutMin` is below the USD value of `amountIn` scaled by the pool's
+     *         swap max slippage.
      * @param  poolId       Uniswap V4 pool identifier.
      * @param  tokenIn      Address of the input token.
      * @param  amountIn     Amount of input tokens to swap.
@@ -343,6 +363,13 @@ interface IUniswapV4Facet is IFacet {
      * @return maxSlippage Max slippage in 1e18 precision. Zero means not set.
      */
     function getMaxSlippage(bytes32 poolId) external view returns (uint256 maxSlippage);
+
+    /**
+     * @notice Returns the configured swap max slippage for a Uniswap V4 pool.
+     * @param  poolId          Uniswap V4 pool identifier.
+     * @return swapMaxSlippage Swap max slippage in 1e18 precision. Zero means not set.
+     */
+    function getSwapMaxSlippage(bytes32 poolId) external view returns (uint256 swapMaxSlippage);
 
     /**
      * @notice Returns the derived swap rate limit key for a pool and token.

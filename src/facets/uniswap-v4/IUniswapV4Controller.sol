@@ -13,6 +13,8 @@ interface IUniswapV4Controller {
 
     function uniswapV4_setMaxSlippage(bytes32 poolId, uint256 maxSlippage) external;
 
+    function uniswapV4_setSwapMaxSlippage(bytes32 poolId, uint256 swapMaxSlippage) external;
+
     function uniswapV4_setTickLimits(
         bytes32 poolId,
         uint256 tickLowerMinUsdPrice,
@@ -70,6 +72,8 @@ interface IUniswapV4Controller {
         returns (bytes32 key);
 
     function uniswapV4_getMaxSlippage(bytes32 poolId) external view returns (uint256);
+
+    function uniswapV4_getSwapMaxSlippage(bytes32 poolId) external view returns (uint256);
 
     function uniswapV4_getSwapRateLimitKey(bytes32 poolId, address token)
         external

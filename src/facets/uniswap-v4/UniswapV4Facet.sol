@@ -91,9 +91,10 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
 
     /// @custom:storage-location erc7201:sky.pau.storage.UniswapV4Facet.v2
     struct FacetStorage {
-        mapping (bytes32 poolId => uint256     maxSlippage) maxSlippages; // 1e18 precision
-        mapping (bytes32 poolId => TickLimits  limits)      tickLimits;
-        mapping (address token  => TokenConfig config)      tokenConfigs;
+        mapping (bytes32 poolId => uint256     maxSlippage)     maxSlippages;      // 1e18 precision
+        mapping (bytes32 poolId => TickLimits  limits)          tickLimits;
+        mapping (bytes32 poolId => uint256     swapMaxSlippage) swapMaxSlippages;  // 1e18 precision
+        mapping (address token  => TokenConfig config)          tokenConfigs;
     }
 
     // keccak256(abi.encode(uint256(keccak256("sky.pau.storage.UniswapV4Facet.v2")) - 1)) & ~bytes32(uint256(0xff))
@@ -164,6 +165,23 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         require(maxSlippage <= 1e18, "UniswapV4Facet/invalid-max-slippage");
 
         emit UniswapV4MaxSlippageSet(poolId, _getFacetStorage().maxSlippages[poolId] = maxSlippage);
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function setSwapMaxSlippage(bytes32 poolId, uint256 swapMaxSlippage)
+        external
+        override
+        nonReentrant
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        require(poolId != bytes32(0), "UniswapV4Facet/zero-pool-id");
+
+        require(swapMaxSlippage <= 1e18, "UniswapV4Facet/invalid-swap-max-slippage");
+
+        emit UniswapV4SwapMaxSlippageSet(
+            poolId,
+            _getFacetStorage().swapMaxSlippages[poolId] = swapMaxSlippage
+        );
     }
 
     /// @inheritdoc IUniswapV4Facet
@@ -400,9 +418,9 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         nonReentrant
         onlyRole(ALLOCATOR_ROLE)
     {
-        uint256 maxSlippage = _getFacetStorage().maxSlippages[poolId];
+        uint256 swapMaxSlippage = _getFacetStorage().swapMaxSlippages[poolId];
 
-        require(maxSlippage != 0, "UniswapV4Facet/max-slippage-not-set");
+        require(swapMaxSlippage != 0, "UniswapV4Facet/swap-max-slippage-not-set");
 
         PoolKey memory poolKey = _getPoolKeyFromPoolId(poolId);
 
@@ -430,7 +448,7 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
         //       `convertToAssets` on this check.
         require(
             _getTokenUsdValue(tokenOut, amountOutMin, true) * 1e18 >=
-            _getTokenUsdValue(tokenIn, amountIn, true) * maxSlippage,
+            _getTokenUsdValue(tokenIn, amountIn, true) * swapMaxSlippage,
             "UniswapV4Facet/amountOutMin-too-low"
         );
 
@@ -482,6 +500,11 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     /// @inheritdoc IUniswapV4Facet
     function getMaxSlippage(bytes32 poolId) external view override returns (uint256) {
         return _getFacetStorage().maxSlippages[poolId];
+    }
+
+    /// @inheritdoc IUniswapV4Facet
+    function getSwapMaxSlippage(bytes32 poolId) external view override returns (uint256) {
+        return _getFacetStorage().swapMaxSlippages[poolId];
     }
 
     /// @inheritdoc IUniswapV4Facet
@@ -809,7 +832,8 @@ contract UniswapV4Facet is IUniswapV4Facet, Facet {
     }
 
     /// @dev Validates that the current price of the pool, in USD terms, does not deviate from the
-    ///      peg (1e18, i.e. both sides valued equally) by more than `maxSlippage`
+    ///      peg (1e18, i.e. both sides valued equally) by more than `maxSlippage`. Swaps are bound
+    ///      separately, by `swapMaxSlippage`.
     function _checkPoolPrice(bytes32 poolId, uint256 numerator, uint256 denominator)
         internal
         view

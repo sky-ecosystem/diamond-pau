@@ -16,6 +16,8 @@ interface IControllerLike {
 
     function setMaxSlippage(bytes32 poolId, uint256 maxSlippage) external;
 
+    function setSwapMaxSlippage(bytes32 poolId, uint256 swapMaxSlippage) external;
+
     function setTickLimits(
         bytes32 poolId,
         uint256 tickLowerMinUsdPrice,
@@ -30,6 +32,8 @@ interface IControllerLike {
     ) external;
 
     function getMaxSlippage(bytes32 poolId) external view returns (uint256);
+
+    function getSwapMaxSlippage(bytes32 poolId) external view returns (uint256);
 
     function getTickLimits(bytes32 poolId)
         external
@@ -89,7 +93,7 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
 
         vm.label(facet, "UniswapV4Facet");
 
-        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](15);
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](17);
 
         wires[0] = IEnumerableIntegrations.Wire(
             IControllerLike.setMaxSlippage.selector,
@@ -164,6 +168,16 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         wires[14] = IEnumerableIntegrations.Wire(
             IControllerLike.getUsdPriceLimits.selector,
             IUniswapV4Facet.getUsdPriceLimits.selector
+        );
+
+        wires[15] = IEnumerableIntegrations.Wire(
+            IControllerLike.setSwapMaxSlippage.selector,
+            IUniswapV4Facet.setSwapMaxSlippage.selector
+        );
+
+        wires[16] = IEnumerableIntegrations.Wire(
+            IControllerLike.getSwapMaxSlippage.selector,
+            IUniswapV4Facet.getSwapMaxSlippage.selector
         );
 
         IEnumerableIntegrations.Config memory config = IEnumerableIntegrations.Config(facet, wires);
@@ -288,6 +302,77 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
     }
 
     /**********************************************************************************************/
+    /*** setSwapMaxSlippage Tests                                                               ***/
+    /**********************************************************************************************/
+
+    function test_setSwapMaxSlippage_reentrancy() external {
+        _setEntered(address(controller));
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        controller.setSwapMaxSlippage(bytes32(0), 0);
+    }
+
+    function test_setSwapMaxSlippage_notAdmin() external {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFacet.AccessControlUnauthorizedAccount.selector,
+                unauthorized,
+                DEFAULT_ADMIN_ROLE
+            )
+        );
+
+        vm.prank(unauthorized);
+        controller.setSwapMaxSlippage(bytes32(0), 0);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFacet.AccessControlUnauthorizedAccount.selector,
+                allocator,
+                DEFAULT_ADMIN_ROLE
+            )
+        );
+
+        vm.prank(allocator);
+        controller.setSwapMaxSlippage(bytes32(0), 0);
+    }
+
+    function test_setSwapMaxSlippage_zeroPoolId() external {
+        vm.expectRevert("UniswapV4Facet/zero-pool-id");
+        vm.prank(admin);
+        controller.setSwapMaxSlippage(bytes32(0), 0.98e18);
+    }
+
+    function test_setSwapMaxSlippage_invalidSwapMaxSlippage() external {
+        vm.expectRevert("UniswapV4Facet/invalid-swap-max-slippage");
+        vm.prank(admin);
+        controller.setSwapMaxSlippage(_POOL_ID, 1e18 + 1);
+
+        vm.prank(admin);
+        controller.setSwapMaxSlippage(_POOL_ID, 1e18); // No slippage is allowed
+
+        vm.prank(admin);
+        controller.setSwapMaxSlippage(_POOL_ID, 0); // Unsetting is allowed
+
+        assertEq(controller.getSwapMaxSlippage(_POOL_ID), 0);
+    }
+
+    function test_setSwapMaxSlippage() external {
+        vm.expectEmit(address(controller));
+        emit IUniswapV4Facet.UniswapV4SwapMaxSlippageSet(_POOL_ID, 0.98e18);
+
+        vm.record();
+
+        vm.prank(admin);
+        controller.setSwapMaxSlippage(_POOL_ID, 0.98e18);
+
+        _assertReentrancyGuardWrittenToTwice(address(controller));
+
+        assertEq(controller.getSwapMaxSlippage(_POOL_ID), 0.98e18);
+
+        // The max slippage for minting and increasing is set separately.
+        assertEq(controller.getMaxSlippage(_POOL_ID), 0);
+    }
+
+    /**********************************************************************************************/
     /*** ERC-7201 storage location Tests                                                                 ***/
     /**********************************************************************************************/
 
@@ -303,6 +388,19 @@ contract Controller_UniswapV4Facet_Tests is Integration_TestBase {
         assertEq(
             uint256(vm.load(address(controller), keccak256(abi.encode(_POOL_ID, location)))),
             0.98e18
+        );
+
+        // `swapMaxSlippages` is the fourth mapping of the storage struct.
+        vm.prank(admin);
+        controller.setSwapMaxSlippage(_POOL_ID, 0.97e18);
+        assertEq(
+            uint256(
+                vm.load(
+                    address(controller),
+                    keccak256(abi.encode(_POOL_ID, bytes32(uint256(location) + 3)))
+                )
+            ),
+            0.97e18
         );
     }
 
