@@ -34,9 +34,9 @@ interface ICounterpartyControllerLike {
 
 interface IERC20Like {
 
-    function transfer(address to, uint256 amount) external returns (bool success);
-
     function transferFrom(address from, address to, uint256 amount) external returns (bool success);
+
+    function allowance(address owner, address spender) external view returns (uint256 amount);
 
     function balanceOf(address owner) external view returns (uint256 balance);
 
@@ -53,8 +53,9 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
     bytes32 internal constant _LIMIT_SWAP_INITIATE = keccak256("LIMIT_SWAP_ASSET_INITIATE");
     bytes32 internal constant _LIMIT_SWAP_COMPLETE = keccak256("LIMIT_SWAP_ASSET_COMPLETE");
 
+    // Not compatible with 1.0.0: a swap between 1.0.0 and 1.1.0 reverts.
     /// @inheritdoc IFacet
-    string public constant override VERSION = "1.0.0";
+    string public constant override VERSION = "1.1.0";
 
     /**********************************************************************************************/
     /*** External Interactive Allocator Functions                                               ***/
@@ -72,6 +73,8 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
         nonReentrant
         onlyRole(ALLOCATOR_ROLE)
     {
+        require(assetOut != assetIn, "SwapAssetFacet/same-asset");
+
         address counterpartyProxy = ICounterpartyControllerLike(counterpartyController).proxy();
 
         require(
@@ -108,8 +111,7 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
 
         ApproveLib.approve(assetOut, proxy, counterpartyProxy, amountOut);
 
-        uint256 startingAssetsOutBalance = IERC20Like(assetOut).balanceOf(proxy);
-        uint256 startingAssetsInBalance  = IERC20Like(assetIn).balanceOf(proxy);
+        uint256 startingAssetsOutBalance = IERC20Like(assetOut).balanceOf(counterpartyProxy);
 
         IALMProxy(proxy).doCall(
             counterpartyController,
@@ -121,11 +123,24 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
 
         ApproveLib.approve(assetOut, proxy, counterpartyProxy, 0);
 
-        uint256 amountOutSent    = startingAssetsOutBalance - IERC20Like(assetOut).balanceOf(proxy);
+        uint256 amountOutReceived =
+            IERC20Like(assetOut).balanceOf(counterpartyProxy) - startingAssetsOutBalance;
+
+        require(amountOutReceived == amountOut, "SwapAssetFacet/amountOut-mismatch");
+
+        // Clear error, as some tokens (e.g. USDT) revert without a message.
+        require(
+            IERC20Like(assetIn).allowance(counterpartyProxy, proxy) >= amountIn,
+            "SwapAssetFacet/amountIn-mismatch"
+        );
+
+        uint256 startingAssetsInBalance = IERC20Like(assetIn).balanceOf(proxy);
+
+        _transferFrom(assetIn, counterpartyProxy, amountIn);
+
         uint256 amountInReceived = IERC20Like(assetIn).balanceOf(proxy) - startingAssetsInBalance;
 
-        require(amountOutSent    == amountOut, "SwapAssetFacet/amountOut-mismatch");
-        require(amountInReceived == amountIn,  "SwapAssetFacet/amountIn-mismatch");
+        require(amountInReceived == amountIn, "SwapAssetFacet/amountIn-mismatch");
 
         emit SwapAssetInitiateSwap(counterpartyProxy, assetOut, assetIn, amountOut, amountIn);
     }
@@ -152,8 +167,23 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
             amountIn
         );
 
+        address proxy = _getSharedControllerStorage().proxy;
+
+        // Clear error, as some tokens (e.g. USDT) revert without a message.
+        require(
+            IERC20Like(assetIn).allowance(counterpartyProxy, proxy) >= amountIn,
+            "SwapAssetFacet/amountIn-mismatch"
+        );
+
         _transferFrom(assetIn, counterpartyProxy, amountIn);
-        _transfer(assetOut,    counterpartyProxy, amountOut);
+
+        // Adds to the existing allowance, so an unclaimed approval from an earlier swap is kept.
+        ApproveLib.approve(
+            assetOut,
+            proxy,
+            counterpartyProxy,
+            IERC20Like(assetOut).allowance(proxy, counterpartyProxy) + amountOut
+        );
 
         emit SwapAssetCompleteSwap(counterpartyProxy, assetOut, assetIn, amountOut, amountIn);
     }
@@ -205,20 +235,6 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
     /**********************************************************************************************/
     /*** Internal Interactive Functions                                                         ***/
     /**********************************************************************************************/
-
-    function _transfer(address assetOut, address counterpartyProxy, uint256 amount) internal {
-        address proxy = _getSharedControllerStorage().proxy;
-
-        bytes memory returnData = IALMProxy(proxy).doCall(
-            assetOut,
-            abi.encodeCall(IERC20Like.transfer, (counterpartyProxy, amount))
-        );
-
-        require(
-            returnData.length == 0 || (returnData.length == 32 && abi.decode(returnData, (bool))),
-            "SwapAssetFacet/transfer-failed"
-        );
-    }
 
     function _transferFrom(address assetIn, address counterpartyProxy, uint256 amount) internal {
         address proxy = _getSharedControllerStorage().proxy;

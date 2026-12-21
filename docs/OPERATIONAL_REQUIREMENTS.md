@@ -103,7 +103,7 @@ Only pools with 1:1 assets should be onboarded:
 
 ### Asset Restrictions
 
-Only 1:1 assets should be onboarded (e.g. USDS/USDT). Both assets must implement `decimals()`.
+Only 1:1 assets should be onboarded (e.g. USDS/USDT). Both assets must implement `decimals()`. Transfer fees are not accounted for: if a fee is enabled, swaps initiated by a PAU revert, and in swaps initiated by a non-PAU counterparty the receiving side gets less.
 
 ### Onboarding Process (where the counterpart is another PAU)
 

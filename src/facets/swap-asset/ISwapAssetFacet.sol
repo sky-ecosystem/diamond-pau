@@ -18,9 +18,9 @@ interface ISwapAssetFacet is IFacet {
     /**
      * @notice Emitted when an ERC-20 asset swap completion is executed.
      * @param  counterpartyProxy Address of the ALMProxy counterparty.
-     * @param  assetOut          Address of the asset token that was sent.
+     * @param  assetOut          Address of the asset token that was approved.
      * @param  assetIn           Address of the asset token that was received.
-     * @param  amountOut         Amount of `assetOut` that was sent (`assetOut` decimals).
+     * @param  amountOut         Amount of `assetOut` that was approved (`assetOut` decimals).
      * @param  amountIn          Amount of `assetIn` that was received (`assetIn` decimals).
      */
     event SwapAssetCompleteSwap(
@@ -71,10 +71,11 @@ interface ISwapAssetFacet is IFacet {
     /**
      * @notice Completes an ERC-20 asset swap. Called by the counterparty proxy, which is
      *         permissioned through the rate limit key. The amount received is `amountOut` converted
-     *         to `assetIn` decimals. Decreases the rate limit by `amountOut`.
-     * @param  assetOut  Address of the asset token to send.
+     *         to `assetIn` decimals. Decreases the rate limit by `amountOut`. `assetOut` is
+     *         approved to the counterparty proxy, which pulls it.
+     * @param  assetOut  Address of the asset token to approve.
      * @param  assetIn   Address of the asset token to receive.
-     * @param  amountOut Amount of `assetOut` to send (`assetOut` decimals).
+     * @param  amountOut Amount of `assetOut` to approve (`assetOut` decimals).
      */
     function completeSwap(address assetOut, address assetIn, uint256 amountOut) external;
 
