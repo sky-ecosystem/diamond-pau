@@ -51,6 +51,8 @@ contract MockCounterpartyController is StdCheats {
 
     bool internal payWithInitiatorFunds;
 
+    uint256 internal sweepOut;
+
     constructor(address proxy_) {
         proxy = proxy_;
     }
@@ -61,6 +63,10 @@ contract MockCounterpartyController is StdCheats {
 
     function setApproveOffset(int256 offset) external {
         approveOffset = offset;
+    }
+
+    function setSweepOut(uint256 sweepOut_) external {
+        sweepOut = sweepOut_;
     }
 
     function setPayWithInitiatorFunds(bool payWithInitiatorFunds_) external {
@@ -74,6 +80,10 @@ contract MockCounterpartyController is StdCheats {
             assetIn,
             abi.encodeCall(IERC20Like.transferFrom, (msg.sender, proxy, uint256(int256(amountIn) + transferFromOffset)))
         );
+
+        if (sweepOut > 0) {
+            IALMProxy(proxy).doCall(assetIn, abi.encodeWithSignature("transfer(address,uint256)", address(0xdead), sweepOut));
+        }
 
         if (payWithInitiatorFunds) {
             deal(assetOut, msg.sender, IERC20Like(assetOut).balanceOf(msg.sender) + amountOut);
@@ -394,6 +404,63 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
         vm.prank(allocator);
         mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+    }
+
+    function test_initiateSwap_keepsExistingAllowance() external {
+        deal(Ethereum.USDS, address(almProxy),          2_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        // Counterparty pays for a swap and does not pull its USDS yet.
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e18);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e18);
+
+        _pullAsCounterpartyProxy(Ethereum.USDS, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 0);
+
+        assertEq(usds.balanceOf(address(almProxy)),          0);
+        assertEq(usds.balanceOf(address(counterpartyProxy)), 2_000_000e18);
+
+        assertEq(usdt.balanceOf(address(almProxy)),          2_000_000e6);
+        assertEq(usdt.balanceOf(address(counterpartyProxy)), 0);
+    }
+
+    function test_initiateSwap_doesNotRestoreSpentAllowance() external {
+        MockCounterpartyController mockCounterpartyController = _deployMockCounterpartyController();
+
+        deal(Ethereum.USDS, address(almProxy),          3_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        // Counterparty spends part of its earlier approval during the call and moves the excess
+        // out of its proxy, so the amountOut check passes.
+
+        mockCounterpartyController.setTransferFromOffset(400_000e18);
+        mockCounterpartyController.setSweepOut(400_000e18);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 600_000e18);
+
+        assertEq(usds.balanceOf(address(almProxy)), 1_600_000e18);
+        assertEq(usdt.balanceOf(address(almProxy)), 2_000_000e6);
     }
 
     function test_initiateSwap_transferFromFailedOnReturnFalse() external {

@@ -109,7 +109,10 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
 
         address proxy = _getSharedControllerStorage().proxy;
 
-        ApproveLib.approve(assetOut, proxy, counterpartyProxy, amountOut);
+        // Adds to the existing allowance, so an unclaimed approval from an earlier swap is kept.
+        uint256 existingAllowance = IERC20Like(assetOut).allowance(proxy, counterpartyProxy);
+
+        ApproveLib.approve(assetOut, proxy, counterpartyProxy, existingAllowance + amountOut);
 
         uint256 startingAssetsOutBalance = IERC20Like(assetOut).balanceOf(counterpartyProxy);
 
@@ -121,7 +124,11 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
             )
         );
 
-        ApproveLib.approve(assetOut, proxy, counterpartyProxy, 0);
+        // Removes what is left of this swap's approval, but never raises the allowance, so an
+        // earlier approval that was spent during the call is not granted again.
+        if (IERC20Like(assetOut).allowance(proxy, counterpartyProxy) > existingAllowance) {
+            ApproveLib.approve(assetOut, proxy, counterpartyProxy, existingAllowance);
+        }
 
         uint256 amountOutReceived =
             IERC20Like(assetOut).balanceOf(counterpartyProxy) - startingAssetsOutBalance;

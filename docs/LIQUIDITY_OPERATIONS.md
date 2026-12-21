@@ -212,13 +212,13 @@ Version 1.1.0 is not compatible with version 1.0.0: in a swap between two PAUs, 
 1. If the initiating counterparty is a PAU:
     1. An allocator on the initiating PAU calls `initiateSwap(counterpartyController, assetOut, assetIn, amountOut)`. `assetOut` and `assetIn` must differ.
     2. The initiating `Controller` reads the `counterpartyProxy` from `counterpartyController.proxy()`, decreases its rate limit by `amountOut`, tries to increase the rate limit of the opposite direction of the swap by `amountIn` (which is derived from a conversion), and requires that `counterpartyController` holds the `CONTROLLER` role on that `counterpartyProxy`.
-    3. The initiating `ALMProxy` is instructed by `Controller` to approve the `counterpartyProxy` for `amountOut` of `assetOut` and calls `swapAsset_completeSwap({ assetOut: assetIn, assetIn: assetOut, amountOut: amountIn})` on the counterparty controller.
+    3. The initiating `ALMProxy` is instructed by `Controller` to increase the approval of the `counterpartyProxy` by `amountOut` of `assetOut` and calls `swapAsset_completeSwap({ assetOut: assetIn, assetIn: assetOut, amountOut: amountIn})` on the counterparty controller.
 2. If the completing counterparty is a PAU:
     1. The completing counterparty `Controller` decreases its rate limit by `amountOut`, tries to increase the rate limit of the opposite direction of the swap by `amountIn` (which is derived from a conversion).
     2. The completing `ALMProxy` is instructed by `Controller` to pull `amountIn` of `assetIn` from the `counterpartyProxy` and to increase the approval of the `counterpartyProxy` by `amountOut` of `assetOut`.
     3. The completing counterparty `Controller` emits `SwapAssetCompleteSwap` with the arguments from its own perspective.
 3. If the initiating counterparty is a PAU:
-    1. The initiating `Controller` resets the approval to zero and requires that the `counterpartyProxy` received exactly `amountOut`.
+    1. The initiating `Controller` removes what is left of that approval (an unclaimed approval from an earlier swap is kept) and requires that the `counterpartyProxy` received exactly `amountOut`.
     2. The initiating `ALMProxy` is instructed to pull `amountIn` of `assetIn` from the `counterpartyProxy`.
     3. The initiating `Controller` requires that exactly `amountIn` was received.
     4. The initiating `Controller` emits `SwapAssetInitiateSwap` with the arguments from its own perspective.
