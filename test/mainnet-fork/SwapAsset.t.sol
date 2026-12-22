@@ -20,13 +20,19 @@ interface IERC20Like {
 
     function approve(address spender, uint256 amount) external;
 
-    function transfer(address to, uint256 amount) external returns (bool);
-
     function transferFrom(address from, address to, uint256 amount) external returns (bool);
 
     function balanceOf(address account) external view returns (uint256);
 
     function decimals() external view returns (uint8);
+
+}
+
+interface IUSDTLike {
+
+    function owner() external view returns (address);
+
+    function setParams(uint256 newBasisPoints, uint256 newMaxFee) external;
 
 }
 
@@ -36,24 +42,18 @@ interface IDealLike {
 
 }
 
-contract MockProxy {
-
-    function CONTROLLER() external pure returns (bytes32) {
-        return 0;
-    }
-
-    function hasRole(bytes32, address) external pure returns (bool) {
-        return true;
-    }
-
-}
-
 contract MockCounterpartyController is StdCheats {
 
     address public proxy;
 
     int256 internal transferFromOffset;
-    int256 internal transferOffset;
+    int256 internal approveOffset;
+
+    bool internal payWithInitiatorFunds;
+
+    bool internal sendInsteadOfApprove;
+
+    uint256 internal sweepOut;
 
     constructor(address proxy_) {
         proxy = proxy_;
@@ -63,18 +63,49 @@ contract MockCounterpartyController is StdCheats {
         transferFromOffset = offset;
     }
 
-    function setTransferOffset(int256 offset) external {
-        transferOffset = offset;
+    function setApproveOffset(int256 offset) external {
+        approveOffset = offset;
+    }
+
+    function setSweepOut(uint256 sweepOut_) external {
+        sweepOut = sweepOut_;
+    }
+
+    // Behaves like a 1.0.0 counterparty, which sends the asset instead of approving it.
+    function setSendInsteadOfApprove(bool sendInsteadOfApprove_) external {
+        sendInsteadOfApprove = sendInsteadOfApprove_;
+    }
+
+    function setPayWithInitiatorFunds(bool payWithInitiatorFunds_) external {
+        payWithInitiatorFunds = payWithInitiatorFunds_;
     }
 
     function swapAsset_completeSwap(address assetOut, address assetIn, uint256 amountOut) external {
         uint256 amountIn = _convertAmount(assetOut, assetIn, amountOut);
 
-        uint256 startingCallerAssetInBalance  = IERC20Like(assetIn).balanceOf(msg.sender);
-        uint256 startingCallerAssetOutBalance = IERC20Like(assetOut).balanceOf(msg.sender);
+        IALMProxy(proxy).doCall(
+            assetIn,
+            abi.encodeCall(IERC20Like.transferFrom, (msg.sender, proxy, uint256(int256(amountIn) + transferFromOffset)))
+        );
 
-        deal(assetIn,  msg.sender, uint256(int256(startingCallerAssetInBalance) - (int256(amountIn) + transferFromOffset)));
-        deal(assetOut, msg.sender, uint256(int256(startingCallerAssetOutBalance) + (int256(amountOut) + transferOffset)));
+        if (sweepOut > 0) {
+            IALMProxy(proxy).doCall(assetIn, abi.encodeWithSignature("transfer(address,uint256)", address(0xdead), sweepOut));
+        }
+
+        if (payWithInitiatorFunds) {
+            deal(assetOut, msg.sender, IERC20Like(assetOut).balanceOf(msg.sender) + amountOut);
+            return;
+        }
+
+        if (sendInsteadOfApprove) {
+            IALMProxy(proxy).doCall(assetOut, abi.encodeWithSignature("transfer(address,uint256)", msg.sender, amountOut));
+            return;
+        }
+
+        IALMProxy(proxy).doCall(
+            assetOut,
+            abi.encodeCall(IERC20Like.approve, (msg.sender, uint256(int256(amountOut) + approveOffset)))
+        );
     }
 
     function _convertAmount(address assetFrom, address assetTo, uint256 amount)
@@ -168,6 +199,30 @@ abstract contract SwapAsset_TestBase is ForkTestBase {
         counterpartyRateLimits.setRateLimitData(completeCounterpartyUSDTToUSDSKey, type(uint256).max, 0);
 
         vm.stopPrank();
+    }
+
+    function _deployMockCounterpartyController() internal returns (MockCounterpartyController mockController) {
+        mockController = new MockCounterpartyController(address(counterpartyProxy));
+
+        vm.startPrank(counterpartyAdmin);
+        counterpartyProxy.grantRole(counterpartyProxy.CONTROLLER(), address(mockController));
+        vm.stopPrank();
+
+        vm.startPrank(Ethereum.SPARK_PROXY);
+        rateLimits.setRateLimitData(
+            mainnetController.swapAsset_getInitiateSwapRateLimitKey(Ethereum.USDS, address(counterpartyProxy), address(mockController), Ethereum.USDT),
+            type(uint256).max,
+            0
+        );
+        vm.stopPrank();
+    }
+
+    function _pullAsCounterpartyProxy(address token, uint256 amount) internal {
+        vm.prank(address(counterpartyProxy));
+        ( bool success, ) = token.call(
+            abi.encodeCall(IERC20Like.transferFrom, (address(almProxy), address(counterpartyProxy), amount))
+        );
+        assertTrue(success);
     }
 
 }
@@ -265,19 +320,10 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
     }
 
     function test_initiateSwap_amountOutMismatchBoundary() external {
-        address mockCounterpartyProxy = address(new MockProxy());
+        MockCounterpartyController mockCounterpartyController = _deployMockCounterpartyController();
 
-        MockCounterpartyController mockCounterpartyController = new MockCounterpartyController(mockCounterpartyProxy);
-
-        deal(Ethereum.USDS, address(almProxy), 2_000_000e18);
-
-        vm.startPrank(Ethereum.SPARK_PROXY);
-        rateLimits.setRateLimitData(
-            mainnetController.swapAsset_getInitiateSwapRateLimitKey(Ethereum.USDS, address(mockCounterpartyProxy), address(mockCounterpartyController), Ethereum.USDT),
-            type(uint256).max,
-            0
-        );
-        vm.stopPrank();
+        deal(Ethereum.USDS, address(almProxy),          2_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
 
         mockCounterpartyController.setTransferFromOffset(-1);
 
@@ -287,7 +333,7 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
 
         mockCounterpartyController.setTransferFromOffset(1);
 
-        vm.expectRevert("SwapAssetFacet/amountOut-mismatch");
+        vm.expectRevert("Usds/insufficient-allowance");
         vm.prank(allocator);
         mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
 
@@ -298,61 +344,210 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
     }
 
     function test_initiateSwap_amountOutMismatch_sameAsset() external {
-        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
-        deal(Ethereum.USDS, address(counterpartyProxy), 1_000_000e18);
-
-        vm.startPrank(Ethereum.SPARK_PROXY);
-        rateLimits.setRateLimitData(
-            mainnetController.swapAsset_getInitiateSwapRateLimitKey(Ethereum.USDS, address(counterpartyProxy), address(counterpartyController), Ethereum.USDS),
-            1_000_000e18,
-            0
-        );
-        vm.stopPrank();
-
-        vm.startPrank(counterpartyAdmin);
-        counterpartyRateLimits.setRateLimitData(
-            counterpartyController.swapAsset_getCompleteSwapRateLimitKey(Ethereum.USDS, address(almProxy), Ethereum.USDS),
-            1_000_000e18,
-            0
-        );
-        vm.stopPrank();
-
-        vm.expectRevert("SwapAssetFacet/amountOut-mismatch");
+        vm.expectRevert("SwapAssetFacet/same-asset");
         vm.prank(allocator);
         mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDS, 1_000_000e18);
     }
 
-    function test_initiateSwap_amountInMismatchBoundary() external {
-        address mockCounterpartyProxy = address(new MockProxy());
+    function test_initiateSwap_counterpartyApprovalBoundary() external {
+        MockCounterpartyController mockCounterpartyController = _deployMockCounterpartyController();
 
-        MockCounterpartyController mockCounterpartyController = new MockCounterpartyController(mockCounterpartyProxy);
+        deal(Ethereum.USDS, address(almProxy),          2_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
 
-        deal(Ethereum.USDS, address(almProxy), 2_000_000e18);
+        mockCounterpartyController.setApproveOffset(-1);
 
-        vm.startPrank(Ethereum.SPARK_PROXY);
-        rateLimits.setRateLimitData(
-            mainnetController.swapAsset_getInitiateSwapRateLimitKey(Ethereum.USDS, address(mockCounterpartyProxy), address(mockCounterpartyController), Ethereum.USDT),
-            type(uint256).max,
-            0
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        mockCounterpartyController.setApproveOffset(0);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.balanceOf(address(almProxy)), 1_000_000e18);
+        assertEq(usdt.balanceOf(address(almProxy)), 1_000_000e6);
+
+        mockCounterpartyController.setApproveOffset(1);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.balanceOf(address(almProxy)), 0);
+        assertEq(usdt.balanceOf(address(almProxy)), 2_000_000e6);
+
+        assertEq(usdt.allowance(address(counterpartyProxy), address(almProxy)), 1);
+    }
+
+    function test_initiateSwap_feeOnTransferAssetOut_amountOutMismatch() external {
+        deal(Ethereum.USDT, address(almProxy),          1_000_000e6);
+        deal(Ethereum.USDS, address(counterpartyProxy), 1_000_000e18);
+
+        // Setting fees on USDT
+        vm.prank(IUSDTLike(Ethereum.USDT).owner());
+        IUSDTLike(Ethereum.USDT).setParams(1, 1);
+
+        vm.expectRevert("SwapAssetFacet/amountOut-mismatch");
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
+    }
+
+    function test_initiateSwap_feeOnTransferAssetIn_amountInMismatch() external {
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 1_000_000e6);
+
+        vm.prank(IUSDTLike(Ethereum.USDT).owner());
+        IUSDTLike(Ethereum.USDT).setParams(1, 1);
+
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+    }
+
+    function test_initiateSwap_counterpartyCannotPayWithInitiatorFunds() external {
+        MockCounterpartyController mockCounterpartyController = _deployMockCounterpartyController();
+
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 1_000_000e6);
+
+        mockCounterpartyController.setPayWithInitiatorFunds(true);
+
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+    }
+
+    function test_initiateSwap_keepsExistingAllowance() external {
+        deal(Ethereum.USDS, address(almProxy),          2_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        // Counterparty pays for a swap and does not pull its USDS yet.
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e18);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e18);
+
+        _pullAsCounterpartyProxy(Ethereum.USDS, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 0);
+
+        assertEq(usds.balanceOf(address(almProxy)),          0);
+        assertEq(usds.balanceOf(address(counterpartyProxy)), 2_000_000e18);
+
+        assertEq(usdt.balanceOf(address(almProxy)),          2_000_000e6);
+        assertEq(usdt.balanceOf(address(counterpartyProxy)), 0);
+    }
+
+    function test_initiateSwap_doesNotRestoreSpentAllowance() external {
+        MockCounterpartyController mockCounterpartyController = _deployMockCounterpartyController();
+
+        deal(Ethereum.USDS, address(almProxy),          3_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        // Counterparty spends part of its earlier approval during the call and moves the excess
+        // out of its proxy, so the amountOut check passes.
+
+        mockCounterpartyController.setTransferFromOffset(400_000e18);
+        mockCounterpartyController.setSweepOut(400_000e18);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 600_000e18);
+
+        assertEq(usds.balanceOf(address(almProxy)), 1_600_000e18);
+        assertEq(usdt.balanceOf(address(almProxy)), 2_000_000e6);
+    }
+
+    function test_initiateSwap_existingCounterpartyAllowanceNotCountedAsPayment() external {
+        MockCounterpartyController mockCounterpartyController = _deployMockCounterpartyController();
+
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        // Counterparty has an approval left from an earlier swap and sends USDT instead of
+        // approving it (as a 1.0.0 counterparty does).
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        mockCounterpartyController.setSendInsteadOfApprove(true);
+
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        // Without the existing approval it reverts as well.
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 0);
+
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+    }
+
+    function test_initiateSwap_keepsExistingCounterpartyAllowance() external {
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        vm.prank(allocator);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        assertEq(usdt.allowance(address(counterpartyProxy), address(almProxy)), 1_000_000e6);
+
+        assertEq(usdt.balanceOf(address(almProxy)),          1_000_000e6);
+        assertEq(usdt.balanceOf(address(counterpartyProxy)), 1_000_000e6);
+        assertEq(usds.balanceOf(address(counterpartyProxy)), 1_000_000e18);
+    }
+
+    function test_initiateSwap_transferFromFailedOnReturnFalse() external {
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 1_000_000e6);
+
+        vm.mockCall(
+            Ethereum.USDT,
+            abi.encodeCall(IERC20Like.transferFrom, (address(counterpartyProxy), address(almProxy), 1_000_000e6)),
+            abi.encode(false)
         );
-        vm.stopPrank();
 
-        mockCounterpartyController.setTransferOffset(-1);
-
-        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.expectRevert("SwapAssetFacet/transfer-from-failed");
         vm.prank(allocator);
-        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+    }
 
-        mockCounterpartyController.setTransferOffset(1);
+    function test_initiateSwap_transferFromFailedOnNonStandardReturnData() external {
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 1_000_000e6);
 
-        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.mockCall(
+            Ethereum.USDT,
+            abi.encodeCall(IERC20Like.transferFrom, (address(counterpartyProxy), address(almProxy), 1_000_000e6)),
+            abi.encode(bytes32(0), bytes32(0))
+        );
+
+        vm.expectRevert("SwapAssetFacet/transfer-from-failed");
         vm.prank(allocator);
-        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
-
-        mockCounterpartyController.setTransferOffset(0);
-
-        vm.prank(allocator);
-        mainnetController.swapAsset_initiateSwap(address(mockCounterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+        mainnetController.swapAsset_initiateSwap(address(counterpartyController), Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
     }
 
     function test_initiateSwap_usdsToUSDT() external {
@@ -423,6 +618,7 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         assertEq(counterpartyRateLimits.getCurrentRateLimit(completeCounterpartyUSDTToUSDSKey), 4_000_000e6);
 
         assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 0);
+        assertEq(usdt.allowance(address(counterpartyProxy), address(almProxy)), 0);
     }
 
     function test_initiateSwap_usdtToUSDS() external {
@@ -492,6 +688,7 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         assertEq(counterpartyRateLimits.getCurrentRateLimit(completeCounterpartyUSDTToUSDSKey), 6_000_000e6);
 
         assertEq(usdt.allowance(address(almProxy), address(counterpartyProxy)), 0);
+        assertEq(usds.allowance(address(counterpartyProxy), address(almProxy)), 0);
     }
 
     function test_initiateSwap_usdtToUSDS_skipIncreaseRateLimit() external {
@@ -561,6 +758,7 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         assertEq(counterpartyRateLimits.getCurrentRateLimit(completeCounterpartyUSDTToUSDSKey), 0);
 
         assertEq(usdt.allowance(address(almProxy), address(counterpartyProxy)), 0);
+        assertEq(usds.allowance(address(counterpartyProxy), address(almProxy)), 0);
     }
 
     /**********************************************************************************************/
@@ -619,7 +817,50 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
     }
 
+    function test_completeSwap_counterpartyApprovalBoundary_usdsToUSDT() external {
+        deal(Ethereum.USDS, address(almProxy),          1_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6 - 1);
+
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+
+        // USDT requires resetting to zero before changing a non-zero allowance.
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 0);
+
+        vm.prank(address(counterpartyProxy));
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
+    }
+
+    function test_completeSwap_counterpartyApprovalBoundary_usdtToUSDS() external {
+        deal(Ethereum.USDT, address(almProxy),          1_000_000e6);
+        deal(Ethereum.USDS, address(counterpartyProxy), 1_000_000e18);
+
+        vm.prank(address(counterpartyProxy));
+        usds.approve(address(almProxy), 1_000_000e18 - 1);
+
+        vm.expectRevert("SwapAssetFacet/amountIn-mismatch");
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
+
+        vm.prank(address(counterpartyProxy));
+        usds.approve(address(almProxy), 1_000_000e18);
+
+        vm.prank(address(counterpartyProxy));
+        mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
+    }
+
     function test_completeSwap_transferFromFailedOnReturnFalse() external {
+        vm.prank(address(counterpartyProxy));
+        usds.approve(address(almProxy), 1_000_000e18);
+
         vm.mockCall(
             Ethereum.USDS,
             abi.encodeCall(IERC20Like.transferFrom, (address(counterpartyProxy), address(almProxy), 1_000_000e18)),
@@ -632,6 +873,9 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
     }
 
     function test_completeSwap_transferFromFailedOnNonStandardReturnData() external {
+        vm.prank(address(counterpartyProxy));
+        usds.approve(address(almProxy), 1_000_000e18);
+
         vm.mockCall(
             Ethereum.USDS,
             abi.encodeCall(IERC20Like.transferFrom, (address(counterpartyProxy), address(almProxy), 1_000_000e18)),
@@ -646,6 +890,9 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
     function test_completeSwap_transferFromSuccessNoReturnData() external {
         deal(Ethereum.USDT, address(almProxy), 1_000_000e6);
 
+        vm.prank(address(counterpartyProxy));
+        usds.approve(address(almProxy), 1_000_000e18);
+
         vm.mockCall(
             Ethereum.USDS,
             abi.encodeCall(IERC20Like.transferFrom, (address(counterpartyProxy), address(almProxy), 1_000_000e18)),
@@ -656,54 +903,35 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
     }
 
-    function test_completeSwap_transferFailedOnReturnFalse() external {
-        deal(Ethereum.USDS, address(counterpartyProxy), 1_000_000e18);
+    function test_completeSwap_addsToExistingAllowance() external {
+        deal(Ethereum.USDS, address(almProxy),          2_000_000e18);
+        deal(Ethereum.USDT, address(counterpartyProxy), 2_000_000e6);
+
+        assertEq(usdt.balanceOf(address(almProxy)),          0);
+        assertEq(usds.balanceOf(address(counterpartyProxy)), 0);
 
         vm.prank(address(counterpartyProxy));
-        usds.approve(address(almProxy), 1_000_000e18);
-
-        vm.mockCall(
-            Ethereum.USDT,
-            abi.encodeCall(IERC20Like.transfer, (address(counterpartyProxy), 1_000_000e6)),
-            abi.encode(false)
-        );
-
-        vm.expectRevert("SwapAssetFacet/transfer-failed");
-        vm.prank(address(counterpartyProxy));
-        mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
-    }
-
-    function test_completeSwap_transferFailedOnNonStandardReturnData() external {
-        deal(Ethereum.USDS, address(counterpartyProxy), 1_000_000e18);
+        IERC20Like(Ethereum.USDT).approve(address(almProxy), 2_000_000e6);
 
         vm.prank(address(counterpartyProxy));
-        usds.approve(address(almProxy), 1_000_000e18);
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
 
-        vm.mockCall(
-            Ethereum.USDT,
-            abi.encodeCall(IERC20Like.transfer, (address(counterpartyProxy), 1_000_000e6)),
-            abi.encode(bytes32(0), bytes32(0))
-        );
-
-        vm.expectRevert("SwapAssetFacet/transfer-failed");
-        vm.prank(address(counterpartyProxy));
-        mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
-    }
-
-    function test_completeSwap_transferSuccessNoReturnData() external {
-        deal(Ethereum.USDS, address(counterpartyProxy), 1_000_000e18);
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e18);
 
         vm.prank(address(counterpartyProxy));
-        usds.approve(address(almProxy), 1_000_000e18);
+        mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
 
-        vm.mockCall(
-            Ethereum.USDT,
-            abi.encodeCall(IERC20Like.transfer, (address(counterpartyProxy), 1_000_000e6)),
-            ""
-        );
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 2_000_000e18);
 
-        vm.prank(address(counterpartyProxy));
-        mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
+        _pullAsCounterpartyProxy(Ethereum.USDS, 2_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 0);
+
+        assertEq(usds.balanceOf(address(almProxy)),          0);
+        assertEq(usds.balanceOf(address(counterpartyProxy)), 2_000_000e18);
+
+        assertEq(usdt.balanceOf(address(almProxy)),          2_000_000e6);
+        assertEq(usdt.balanceOf(address(counterpartyProxy)), 0);
     }
 
     function test_completeSwap_usdsToUSDT() external {
@@ -743,6 +971,12 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         mainnetController.swapAsset_completeSwap(Ethereum.USDS, Ethereum.USDT, 1_000_000e18);
 
         _assertReentrancyGuardWrittenToTwice();
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e18);
+
+        _pullAsCounterpartyProxy(Ethereum.USDS, 1_000_000e18);
+
+        assertEq(usds.allowance(address(almProxy), address(counterpartyProxy)), 0);
 
         assertEq(usds.balanceOf(address(almProxy)),          1_000_000e18);
         assertEq(usds.balanceOf(address(counterpartyProxy)), 1_000_000e18);
@@ -791,6 +1025,12 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
 
         _assertReentrancyGuardWrittenToTwice();
 
+        assertEq(usdt.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e6);
+
+        _pullAsCounterpartyProxy(Ethereum.USDT, 1_000_000e6);
+
+        assertEq(usdt.allowance(address(almProxy), address(counterpartyProxy)), 0);
+
         assertEq(usds.balanceOf(address(almProxy)),          1_000_000e18);
         assertEq(usds.balanceOf(address(counterpartyProxy)), 1_000_000e18);
 
@@ -837,6 +1077,12 @@ contract MainnetController_SwapAsset_Tests is SwapAsset_TestBase {
         mainnetController.swapAsset_completeSwap(Ethereum.USDT, Ethereum.USDS, 1_000_000e6);
 
         _assertReentrancyGuardWrittenToTwice();
+
+        assertEq(usdt.allowance(address(almProxy), address(counterpartyProxy)), 1_000_000e6);
+
+        _pullAsCounterpartyProxy(Ethereum.USDT, 1_000_000e6);
+
+        assertEq(usdt.allowance(address(almProxy), address(counterpartyProxy)), 0);
 
         assertEq(usds.balanceOf(address(almProxy)),          1_000_000e18);
         assertEq(usds.balanceOf(address(counterpartyProxy)), 1_000_000e18);
