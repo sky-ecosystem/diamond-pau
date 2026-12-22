@@ -115,6 +115,7 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
         ApproveLib.approve(assetOut, proxy, counterpartyProxy, existingAllowance + amountOut);
 
         uint256 startingAssetsOutBalance = IERC20Like(assetOut).balanceOf(counterpartyProxy);
+        uint256 startingAllowanceIn      = IERC20Like(assetIn).allowance(counterpartyProxy, proxy);
 
         IALMProxy(proxy).doCall(
             counterpartyController,
@@ -135,9 +136,10 @@ contract SwapAssetFacet is ISwapAssetFacet, Facet {
 
         require(amountOutReceived == amountOut, "SwapAssetFacet/amountOut-mismatch");
 
-        // Clear error, as some tokens (e.g. USDT) revert without a message.
+        // The counterparty must approve at least `amountIn` during the call
         require(
-            IERC20Like(assetIn).allowance(counterpartyProxy, proxy) >= amountIn,
+            IERC20Like(assetIn).allowance(counterpartyProxy, proxy)
+                >= startingAllowanceIn + amountIn,
             "SwapAssetFacet/amountIn-mismatch"
         );
 

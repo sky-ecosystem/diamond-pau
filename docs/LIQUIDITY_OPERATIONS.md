@@ -219,9 +219,10 @@ Version 1.1.0 is not compatible with version 1.0.0: in a swap between two PAUs, 
     3. The completing counterparty `Controller` emits `SwapAssetCompleteSwap` with the arguments from its own perspective.
 3. If the initiating counterparty is a PAU:
     1. The initiating `Controller` removes what is left of that approval (an unclaimed approval from an earlier swap is kept) and requires that the `counterpartyProxy` received exactly `amountOut`.
-    2. The initiating `ALMProxy` is instructed to pull `amountIn` of `assetIn` from the `counterpartyProxy`.
-    3. The initiating `Controller` requires that exactly `amountIn` was received.
-    4. The initiating `Controller` emits `SwapAssetInitiateSwap` with the arguments from its own perspective.
+    2. The initiating `Controller` requires that the approval of `assetIn` from the `counterpartyProxy` grew by at least `amountIn` during the call, so an approval from an earlier swap is not counted as payment.
+    3. The initiating `ALMProxy` is instructed to pull `amountIn` of `assetIn` from the `counterpartyProxy`.
+    4. The initiating `Controller` requires that exactly `amountIn` was received.
+    5. The initiating `Controller` emits `SwapAssetInitiateSwap` with the arguments from its own perspective.
 
 ### Decimal Conversion
 
