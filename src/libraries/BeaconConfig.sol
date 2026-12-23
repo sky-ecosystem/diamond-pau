@@ -26,6 +26,8 @@ import { IERC7540Controller }       from "../facets/erc7540/IERC7540Controller.s
 import { IERC7540Facet }            from "../facets/erc7540/IERC7540Facet.sol";
 import { IEthenaController }        from "../facets/ethena/IEthenaController.sol";
 import { IEthenaFacet }             from "../facets/ethena/IEthenaFacet.sol";
+import { IFacetRemoverController }  from "../facets/facet-remover/IFacetRemoverController.sol";
+import { IFacetRemoverFacet }       from "../facets/facet-remover/IFacetRemoverFacet.sol";
 import { IFarmController }          from "../facets/farm/IFarmController.sol";
 import { IFarmFacet }               from "../facets/farm/IFarmFacet.sol";
 import { ILayerZeroController }     from "../facets/layer-zero/ILayerZeroController.sol";
@@ -106,6 +108,9 @@ library BeaconConfig {
 
     /// @notice Integration identifier for the Ethena facet.
     bytes32 internal constant ETHENA_INTEGRATION = "ETHENA_FACET";
+
+    /// @notice Integration identifier for the Facet Remover facet.
+    bytes32 internal constant FACET_REMOVER_INTEGRATION = "FACET_REMOVER_FACET";
 
     /// @notice Integration identifier for the Farm facet.
     bytes32 internal constant FARM_INTEGRATION = "FARM_FACET";
@@ -985,6 +990,57 @@ library BeaconConfig {
      */
     function setEthenaIntegration(address beacon, address facet) internal {
         _setIntegration(beacon, buildEthenaIntegration(facet));
+    }
+
+    /**********************************************************************************************/
+    /*** FacetRemover Integration                                                               ***/
+    /**********************************************************************************************/
+
+    /**
+     * @notice Builds the FacetRemover facet integration to be set on the beacon.
+     * @param  facet       Address of the deployed FacetRemoverFacet contract.
+     * @return integration The FacetRemover integration id and config.
+     */
+    function buildFacetRemoverIntegration(address facet)
+        internal
+        pure
+        returns (IEnumerableIntegrations.Integration memory integration)
+    {
+        IEnumerableIntegrations.Wire[] memory wires = new IEnumerableIntegrations.Wire[](4);
+
+        wires[0] = IEnumerableIntegrations.Wire(
+            IFacetRemoverController.facetRemover_removeIntegrations.selector,
+            IFacetRemoverFacet.removeIntegrations.selector
+        );
+
+        wires[1] = IEnumerableIntegrations.Wire(
+            IFacetRemoverController.facetRemover_VERSION.selector,
+            IFacet.VERSION.selector
+        );
+
+        wires[2] = IEnumerableIntegrations.Wire(
+            IFacetRemoverController.facetRemover_FACET_REMOVER_ROLE.selector,
+            IFacetRemoverFacet.FACET_REMOVER_ROLE.selector
+        );
+
+        wires[3] = IEnumerableIntegrations.Wire(
+            IFacetRemoverController.facetRemover_self.selector,
+            IFacetRemoverFacet.self.selector
+        );
+
+        integration = IEnumerableIntegrations.Integration({
+            id     : FACET_REMOVER_INTEGRATION,
+            config : IEnumerableIntegrations.Config({ facet : facet, wires : wires })
+        });
+    }
+
+    /**
+     * @notice Configures the FacetRemover facet integration on the beacon.
+     * @param  beacon Address of the Sky Diamond PAU Beacon.
+     * @param  facet  Address of the deployed FacetRemoverFacet contract.
+     */
+    function setFacetRemoverIntegration(address beacon, address facet) internal {
+        _setIntegration(beacon, buildFacetRemoverIntegration(facet));
     }
 
     /**********************************************************************************************/

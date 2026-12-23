@@ -9,6 +9,7 @@ This document outlines the threat model for PAU, including attack vectors, trust
 | **Governance** (`DEFAULT_ADMIN_ROLE`) | Fully trusted | Controls all admin functions, can upgrade controllers, set rate limits                                                                                                                                                                                                                   |
 | **Allocator** (`ALLOCATOR_ROLE`)      | **Untrusted** | Assumed to be potentially compromised at any time                                                                                                                                                                                                                                        |
 | **Allocator role admin**              | Trusted       | Whichever role governance sets as the admin of `ALLOCATOR_ROLE` via `accessControls.setRoleAdmin`. Can grant and revoke `ALLOCATOR_ROLE`, including emergency revocation of compromised allocators. Typically delegated to a custom module that enforces a specific grant/revoke policy. |
+| **Facet remover**                     | Trusted       | Optional `FACET_REMOVER_ROLE`, only effective on a controller with `FacetRemoverFacet` installed. Can remove integrations from that controller (halting the affected operations) but cannot add or change any.                                                                           |
 | **External Protocols**                | Varies        | Trust depends on specific integration (see Protocol Trust section)                                                                                                                                                                                                                       |
 
 ---
@@ -146,6 +147,18 @@ Rate limit keys (hash of function identifier + address) act as an implicit white
 1. Rate limit key not configured for malicious contract
 2. Transaction reverts automatically
 3. No funds at risk
+
+### Scenario 5: Compromised Facet Remover
+
+**Attack:** On a controller with `FacetRemoverFacet` installed, a compromised `FACET_REMOVER_ROLE` holder removes every other integration to halt operations
+
+**Response:**
+
+1. The attacker cannot move funds: the role can only remove integrations, and rate limits, facet configuration and positions are untouched
+2. Funds are still exposed indirectly: while the integrations are missing, positions in external protocols cannot be withdrawn or unwound, so a loss that a quick exit would have avoided cannot be avoided until step 4
+3. Governance revokes `FACET_REMOVER_ROLE` from the compromised account
+4. Governance installs the removed integrations again with `updateIntegrations`
+5. Recovery procedure documented in `Attacks.t.sol`
 
 ---
 

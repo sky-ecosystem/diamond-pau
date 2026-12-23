@@ -32,6 +32,7 @@ import { DAIUSDSFacet }       from "../../src/facets/dai-usds/DAIUSDSFacet.sol";
 import { ERC4626Facet }       from "../../src/facets/erc4626/ERC4626Facet.sol";
 import { ERC7540Facet }       from "../../src/facets/erc7540/ERC7540Facet.sol";
 import { EthenaFacet }        from "../../src/facets/ethena/EthenaFacet.sol";
+import { FacetRemoverFacet }  from "../../src/facets/facet-remover/FacetRemoverFacet.sol";
 import { FarmFacet }          from "../../src/facets/farm/FarmFacet.sol";
 import { LayerZeroFacet }     from "../../src/facets/layer-zero/LayerZeroFacet.sol";
 import { MapleFacet }         from "../../src/facets/maple/MapleFacet.sol";
@@ -279,6 +280,7 @@ abstract contract ForkTestBase is DssTest {
         _onboardERC4626();
         _onboardERC7540();
         _onboardEthena();
+        _onboardFacetRemover();
         _onboardFarm();
         _onboardLayerZero();
         _onboardMaple();
@@ -317,7 +319,7 @@ abstract contract ForkTestBase is DssTest {
         //       logic that calls into AccessControls to perform grants and revocations.
         accessControls.setRoleAdmin(ALLOCATOR_ROLE, ALLOCATOR_ADMIN_ROLE);
 
-        bytes32[] memory integrationIds = new bytes32[](29);
+        bytes32[] memory integrationIds = new bytes32[](30);
         integrationIds[0]  = "AAVE_FACET";
         integrationIds[1]  = "BASIN_FACET";
         integrationIds[2]  = "CCTP_FACET";
@@ -347,6 +349,7 @@ abstract contract ForkTestBase is DssTest {
         integrationIds[26] = "NFAT_HALO_FACET";
         integrationIds[27] = "NFAT_PRIME_FACET";
         integrationIds[28] = "AAVE_V4_FACET";
+        integrationIds[29] = "FACET_REMOVER_FACET";
 
         mainnetController.updateIntegrations(integrationIds);
 
@@ -489,6 +492,12 @@ abstract contract ForkTestBase is DssTest {
 
         vm.label(ethenaFacet, "EthenaFacet");
         BeaconConfig.setEthenaIntegration(address(beacon), ethenaFacet);
+    }
+
+    function _onboardFacetRemover() internal {
+        address facetRemoverFacet = address(new FacetRemoverFacet());
+        vm.label(facetRemoverFacet, "FacetRemoverFacet");
+        BeaconConfig.setFacetRemoverIntegration(address(beacon), facetRemoverFacet);
     }
 
     function _onboardFarm() internal {

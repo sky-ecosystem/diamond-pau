@@ -72,11 +72,13 @@ Contracts use block comment headers to organize code into sections:
 /**********************************************************************************************/
 ```
 
-Standard sections in order (varies by contract type): Constants, Facet Storage Domain (or Controller Storage Domain), Constructor, External Interactive Admin Functions, External Interactive Allocator Functions, External Variable Getters, External View/Pure Functions, Internal Interactive Functions, Internal View/Pure Functions. Some contracts also include Modifiers and Fallback Functions sections.
+Standard sections in order (varies by contract type): Constants, Facet Storage Domain (or Controller Storage Domain), Constructor, External Interactive Admin Functions, External Interactive Allocator Functions, External Variable Getters, External View/Pure Functions, Internal Interactive Functions, Internal View/Pure Functions. Some contracts also include Modifiers and Fallback Functions sections. Functions gated by a role other than admin or allocator get a section named after that role (e.g., `External Interactive Facet Remover Functions` in `FacetRemoverFacet`, `External Interactive Freezer Functions` in `ALMProxyFreezable`).
 
 #### Event Naming
 
 Events are prefixed with the facet domain name (e.g., `AaveMaxSlippageSet`, `UniswapV4MaxSlippageSet`, `CCTPTransferInitiated`).
+
+Exception: `FacetRemoverFacet` emits `IntegrationRemoved`, identical to the Controller's event, so that a removal looks the same to off-chain consumers whichever path performed it.
 
 #### Parameter Order Must Match
 
@@ -101,6 +103,8 @@ Use Solidity 0.8.26+ named mapping syntax for readability, e.g., `mapping(addres
 #### ERC-7201 Storage Naming
 
 Each facet uses generic internal names for its storage: `FacetStorage` (struct), `FACET_STORAGE_LOCATION` (constant), `_getFacetStorage()` (accessor). The ERC-7201 namespace follows the pattern `sky.pau.storage.<FacetName>.<Version>`, where `<FacetName>` must match both the contract name and the file name (e.g., `AaveFacet.sol` contains `contract AaveFacet` with namespace `sky.pau.storage.AaveFacet.v1`).
+
+Exception: `FacetRemoverFacet` has no storage domain of its own. It mirrors the Controller's (`ControllerStorage`, `CONTROLLER_STORAGE_LOCATION`, `_getControllerStorage()`, namespace `sky.pau.storage.Controller`) and keeps the Controller's names so the copy is easy to find when `Controller.sol` changes.
 
 #### Reentrancy Guard and Event Ordering
 
