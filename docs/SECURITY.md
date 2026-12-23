@@ -130,6 +130,7 @@ See [Liquidity Operations](./LIQUIDITY_OPERATIONS.md) for OTC mechanics.
 
 - The facet is opt-in per controller: it has no effect until the admin syncs it with `updateIntegrations` and grants `FACET_REMOVER_ROLE`.
 - The role holder can only remove. Integrations are added and updated exclusively by `DEFAULT_ADMIN_ROLE` through `Controller.updateIntegrations`, so a compromised role holder can halt operations (including withdrawals from external protocols) but cannot move funds or wire new logic. The admin restores removed integrations by syncing them again. Until then positions in external protocols cannot be exited, so the halt can turn into a loss if one of those protocols deteriorates in the meantime.
+- Removing an integration also removes its admin functions, so a Prime spell that calls one of them (for example `aave_setMaxSlippage` or `usds_setVault`) reverts until the integration is installed again.
 - The facet refuses to remove an integration served by itself, so the role holder cannot uninstall it.
 - Unlike every other facet, `FacetRemoverFacet` writes to the Controller's own storage domain (`sky.pau.storage.Controller`). Its copy of the storage layout and of the removal logic must stay identical to the Controller's.
 - Removing an integration does not touch rate limits, facet storage or positions held by the `ALMProxy`.
